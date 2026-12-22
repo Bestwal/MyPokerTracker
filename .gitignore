@@ -1,0 +1,19 @@
+# База данных и история раздач (личные данные)
+*.db
+*.db-wal
+*.db-shm
+hands/
+
+# Черновики и старые версии
+tracker_v*.py
+tracker_google*.py
+google*.py
+track15.py
+
+# Python и IDE
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.idea/
+.vscode/
