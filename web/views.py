@@ -3,7 +3,7 @@ from contextlib import closing
 import html
 from urllib.parse import urlencode
 from analytics.stats import calculate_stats
-from config import HAND_RANKS, ORDER, PERIODS
+from config import HAND_RANKS, ORDER, PERIODS, RANKS
 from core.poker_math import normalize_combo, stake_label
 from database.db import connect_db, get_hand_by_id, get_profiles, query_rows
 
@@ -16,10 +16,13 @@ a{color:var(--felt)}nav{display:flex;flex-wrap:wrap;gap:14px;align-items:center;
 table{border-collapse:collapse;width:100%;background:var(--card);border:1px solid var(--line);font-size:13px}
 th,td{padding:7px 8px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}th:first-child,td:first-child{text-align:left}
 th{font-weight:600;color:var(--mut);font-size:12px;white-space:normal}.wrap{overflow-x:auto}
+th a.sort-link{color:var(--mut);text-decoration:none;display:inline-flex;align-items:center;gap:3px}
+th a.sort-link:hover,th a.sort-link.active{color:var(--felt);font-weight:700}
 tr.total-row td{font-weight:700;border-top:2px solid var(--line);background:rgba(127,127,127,.06)}
 tr.active-stake td:first-child a{font-weight:700;text-decoration:underline}
 form{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
 input,select,button{font:inherit;padding:6px 10px;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:4px}
+input[type=date]{padding:4px 7px;font-size:13px}
 input[type=text]{flex:1;min-width:220px}button{background:var(--felt);color:var(--bg);border-color:var(--felt);cursor:pointer;font-weight:600}
 button.sec{background:var(--card);color:var(--fg);border-color:var(--line)}
 pre{background:var(--card);border:1px solid var(--line);padding:12px;overflow-x:auto;font-size:13px}
@@ -36,6 +39,8 @@ svg{width:100%;height:auto;background:var(--card);border:1px solid var(--line)}
 .period-switch{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .period-switch a{display:inline-block;padding:5px 9px;border:1px solid var(--line);border-radius:5px;text-decoration:none;font-size:13px}
 .period-switch a.selected{background:var(--felt);color:#fff;border-color:var(--felt)}
+.date-range{display:inline-flex;align-items:center;gap:5px;margin:0;padding-left:4px}
+.date-range button{padding:4px 9px;font-size:13px}
 .matrix-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:14px 0 10px}
 .matrix-grid{display:grid;grid-template-columns:repeat(13,minmax(56px,1fr));gap:3px;background:#111;padding:6px;border-radius:6px;overflow-x:auto}
 .m-cell{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:5px 2px;border-radius:3px;text-decoration:none;color:#f5f5f5;min-height:46px;border:1px solid rgba(255,255,255,.08)}
@@ -65,6 +70,36 @@ def cls(x):
 def fmt_cards(c):
     return c.replace("s", "♠").replace("h", "♥").replace("d", "♦").replace("c", "♣")
 
+def parse_combo_parts(combo_str):
+    s = (combo_str or "").strip()
+    if len(s) >= 2 and s[0].upper() in RANKS and s[1].upper() in RANKS:
+        c1, c2 = s[0].upper(), s[1].upper()
+        suit = s[2].lower() if len(s) >= 3 and s[2].lower() in ("s", "o") else ""
+        return c1, c2, suit
+    return "", "", ""
+
+def match_hand_filter(cards_str, c1, c2, suit_type):
+    if not c1 and not c2 and not suit_type:
+        return True
+    parts = (cards_str or "").strip().split()
+    if len(parts) != 2 or len(parts[0]) != 2 or len(parts[1]) != 2:
+        return False
+    r1, s1 = parts[0][0].upper(), parts[0][1].lower()
+    r2, s2 = parts[1][0].upper(), parts[1][1].lower()
+    is_suited = s1 == s2
+
+    if suit_type == "s" and not is_suited:
+        return False
+    if suit_type == "o" and is_suited:
+        return False
+
+    if c1 and c2:
+        return (r1 == c1 and r2 == c2) or (r1 == c2 and r2 == c1)
+    target = c1 or c2
+    if target:
+        return r1 == target or r2 == target
+    return True
+
 def stat_row(label_html, s, row_cls=""):
     tr_attr = (" class='%s'" % row_cls) if row_cls else ""
     cells = [
@@ -90,7 +125,7 @@ def stat_row(label_html, s, row_cls=""):
     ]
     return "<tr%s>" % tr_attr + "".join("<td>%s</td>" % x for x in cells) + "</tr>"
 
-def hand_matrix_html(rows, mode="profit", room="", hero="", period="24h", stake=""):
+def hand_matrix_html(rows, mode="profit", room="", hero="", period="24h", stake="", date_from="", date_to=""):
     if mode not in ("profit", "ev"):
         return ""
     agg = defaultdict(lambda: {"n": 0, "net": 0.0, "ev": 0.0, "bb": 0.0})
@@ -115,11 +150,11 @@ def hand_matrix_html(rows, mode="profit", room="", hero="", period="24h", stake=
     for i, r1 in enumerate(HAND_RANKS):
         for j, r2 in enumerate(HAND_RANKS):
             if i == j:
-                combo, is_pair = r1 + r2, True
+                combo, c1, c2, st, is_pair = r1 + r2, r1, r2, "", True
             elif i < j:
-                combo, is_pair = r1 + r2 + "s", False
+                combo, c1, c2, st, is_pair = r1 + r2 + "s", r1, r2, "s", False
             else:
-                combo, is_pair = r2 + r1 + "o", False
+                combo, c1, c2, st, is_pair = r2 + r1 + "o", r2, r1, "o", False
 
             d = agg[combo]
             cnt = d["n"]
@@ -141,7 +176,10 @@ def hand_matrix_html(rows, mode="profit", room="", hero="", period="24h", stake=
             tip = "%s | Рук: %d | Профит: $%+.2f | EV: $%+.2f | %+.1f bb/100" % (
                 combo, cnt, d["net"], d["ev"], bb100
             )
-            href = build_url("/hands", room=room, hero=hero, period=period, stake=stake, combo=combo)
+            href = build_url(
+                "/hands", room=room, hero=hero, period=period, stake=stake,
+                c1=c1, c2=c2, suit=st, date_from=date_from, date_to=date_to
+            )
             pair_cls = " pair" if is_pair else ""
             cells.append(
                 "<a class='m-cell%s' href='%s' style='background:%s' title='%s'>"
@@ -154,7 +192,7 @@ def hand_matrix_html(rows, mode="profit", room="", hero="", period="24h", stake=
     title = "Матрица стартовых рук — %s" % ("All-in EV ($)" if mode == "ev" else "Фактический профит ($)")
     return "<h2>%s</h2><div class='matrix-grid'>%s</div>" % (title, "".join(cells))
 
-def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=""):
+def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix="", date_from="", date_to=""):
     unit = "usd" if unit in ("$", "usd") else "bb"
     if not rows:
         return ""
@@ -234,8 +272,8 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
         legend_items.append("<span style='color:var(--mut)'>■</span> All-in EV: нажмите «Пересчитать EV»")
     legend = " &nbsp; ".join(legend_items)
 
-    usd_url = build_url("/", room=room, hero=hero, period=period, unit="$", stake=stake, matrix=matrix)
-    bb_url = build_url("/", room=room, hero=hero, period=period, unit="bb", stake=stake, matrix=matrix)
+    usd_url = build_url("/", room=room, hero=hero, period=period, unit="$", stake=stake, matrix=matrix, date_from=date_from, date_to=date_to)
+    bb_url = build_url("/", room=room, hero=hero, period=period, unit="bb", stake=stake, matrix=matrix, date_from=date_from, date_to=date_to)
     toggle = (
         "<p class='chart-switch'>Единицы: "
         "<a class='%s' href='%s'>$</a> · "
@@ -269,7 +307,7 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
         )
     )
 
-def top_controls(conn, period, room, hero, target="/", unit="$", stake="", matrix=""):
+def top_controls(conn, period, room, hero, target="/", unit="$", stake="", matrix="", date_from="", date_to="", extra_hidden=None):
     rooms, heroes = get_profiles(conn)
     opt = lambda v, t, cur: "<option value='%s'%s>%s</option>" % (
         html.escape(v, quote=True),
@@ -279,37 +317,73 @@ def top_controls(conn, period, room, hero, target="/", unit="$", stake="", matri
     room_opts = "".join(opt(r, r, room) for r in rooms) + opt("ALL", "Все румы", room)
     hero_opts = "".join(opt(h, h, hero) for h in heroes) + opt("ALL", "Все ники", hero)
 
+    hidden_dict = {
+        "period": period,
+        "unit": unit,
+        "stake": stake,
+        "matrix": matrix,
+        "date_from": date_from,
+        "date_to": date_to,
+    }
+    if extra_hidden:
+        hidden_dict.update(extra_hidden)
+    hidden_inputs = "".join(
+        "<input type='hidden' name='%s' value='%s'>" % (html.escape(k, quote=True), html.escape(str(v), quote=True))
+        for k, v in hidden_dict.items()
+        if v not in ("", None)
+    )
+
     profile_form = (
         "<form method='get' action='%s' style='margin:0'>"
-        "<input type='hidden' name='period' value='%s'>"
-        "<input type='hidden' name='unit' value='%s'>"
-        "%s%s"
+        "%s"
         "<label>Рум: <select name='room' onchange='this.form.submit()'>%s</select></label>"
         "<label>Ник: <select name='hero' onchange='this.form.submit()'>%s</select></label>"
         "</form>"
-        % (
-            html.escape(target, quote=True),
-            html.escape(period, quote=True),
-            html.escape(unit, quote=True),
-            ("<input type='hidden' name='stake' value='%s'>" % html.escape(stake, quote=True)) if stake else "",
-            ("<input type='hidden' name='matrix' value='%s'>" % html.escape(matrix, quote=True)) if matrix else "",
-            room_opts,
-            hero_opts,
-        )
+        % (html.escape(target, quote=True), hidden_inputs, room_opts, hero_opts)
     )
 
+    has_custom_date = bool(date_from or date_to)
     links = []
     for value, label in PERIODS:
-        selected = " selected" if value == period else ""
-        href = build_url(target, room=room, hero=hero, period=value, unit=unit, stake=stake, matrix=matrix)
+        selected = " selected" if (value == period and not has_custom_date) else ""
+        p_params = {"room": room, "hero": hero, "period": value, "unit": unit, "stake": stake, "matrix": matrix}
+        if extra_hidden:
+            p_params.update(extra_hidden)
+        href = build_url(target, **p_params)
         links.append(
             "<a class='%s' href='%s'>%s</a>"
             % (selected, html.escape(href, quote=True), html.escape(label))
         )
-    period_html = "<div class='period-switch'><span>Период:</span> %s</div>" % " ".join(links)
+
+    date_hidden = {"room": room, "hero": hero, "period": "custom", "unit": unit, "stake": stake, "matrix": matrix}
+    if extra_hidden:
+        date_hidden.update(extra_hidden)
+    date_hidden_html = "".join(
+        "<input type='hidden' name='%s' value='%s'>" % (html.escape(k, quote=True), html.escape(str(v), quote=True))
+        for k, v in date_hidden.items()
+        if v not in ("", None)
+    )
+    date_form = (
+        "<form method='get' action='%s' class='date-range'>"
+        "%s"
+        "<span class='mut' style='font-size:13px'>По дням:</span>"
+        "<input type='date' name='date_from' value='%s' title='С даты'>"
+        "<span class='mut'>—</span>"
+        "<input type='date' name='date_to' value='%s' title='По дату'>"
+        "<button type='submit'>ОК</button>"
+        "</form>"
+        % (
+            html.escape(target, quote=True),
+            date_hidden_html,
+            html.escape(date_from, quote=True),
+            html.escape(date_to, quote=True),
+        )
+    )
+
+    period_html = "<div class='period-switch'><span>Период:</span> %s%s</div>" % (" ".join(links), date_form)
     return "<div class='toolbar'>%s%s</div>" % (profile_form, period_html)
 
-def dashboard_view(msg, unit="$", period="24h", room="", hero="", stake="", matrix=""):
+def dashboard_view(msg, unit="$", period="24h", room="", hero="", stake="", matrix="", date_from="", date_to=""):
     with closing(connect_db()) as conn:
         rooms, heroes = get_profiles(conn)
         if not room:
@@ -317,8 +391,8 @@ def dashboard_view(msg, unit="$", period="24h", room="", hero="", stake="", matr
         if not hero:
             hero = heroes[0]
 
-        all_rows = query_rows(conn, period=period, room=room, hero=hero, desc=False)
-        controls = top_controls(conn, period, room, hero, "/", unit, stake, matrix)
+        all_rows = query_rows(conn, period=period, room=room, hero=hero, desc=False, date_from=date_from, date_to=date_to)
+        controls = top_controls(conn, period, room, hero, "/", unit, stake, matrix, date_from=date_from, date_to=date_to)
 
     out = [
         "<div class=msg>%s</div>" % html.escape(msg) if msg else "",
@@ -327,10 +401,18 @@ def dashboard_view(msg, unit="$", period="24h", room="", hero="", stake="", matr
         "<input type=hidden name=room value='%s'>"
         "<input type=hidden name=hero value='%s'>"
         "<input type=hidden name=period value='%s'>"
+        "<input type=hidden name=date_from value='%s'>"
+        "<input type=hidden name=date_to value='%s'>"
         "<input type=text name=path placeholder='Папка или файл с историями раздач' value='hands'>"
         "<button name=action value=import>Импортировать новые</button>"
         "<button class=sec name=action value=recalc_ev>Пересчитать EV</button>"
-        "</form>" % (html.escape(room, quote=True), html.escape(hero, quote=True), html.escape(period, quote=True)),
+        "</form>" % (
+            html.escape(room, quote=True),
+            html.escape(hero, quote=True),
+            html.escape(period, quote=True),
+            html.escape(date_from, quote=True),
+            html.escape(date_to, quote=True),
+        ),
     ]
 
     total = calculate_stats(all_rows)
@@ -352,7 +434,10 @@ def dashboard_view(msg, unit="$", period="24h", room="", hero="", stake="", matr
         if is_sel:
             filtered_rows = s_rows
         toggle_stake = "" if is_sel else lbl
-        href = build_url("/", room=room, hero=hero, period=period, unit=unit, stake=toggle_stake, matrix=matrix)
+        href = build_url(
+            "/", room=room, hero=hero, period=period, unit=unit, stake=toggle_stake,
+            matrix=matrix, date_from=date_from, date_to=date_to
+        )
         link_html = "<a href='%s' title='Кликните, чтобы отфильтровать график и матрицу по этому лимиту'>%s</a>" % (
             html.escape(href, quote=True),
             html.escape(lbl),
@@ -368,7 +453,10 @@ def dashboard_view(msg, unit="$", period="24h", room="", hero="", stake="", matr
         "<th>C-bet флоп IP</th><th>C-bet флоп OOP</th><th>C-bet тёрн IP</th><th>C-bet тёрн OOP</th>"
         "<th>WTSD</th><th>W$WSF</th><th>W$SD</th></tr>"
     )
-    all_href = build_url("/", room=room, hero=hero, period=period, unit=unit, stake="", matrix=matrix)
+    all_href = build_url(
+        "/", room=room, hero=hero, period=period, unit=unit, stake="",
+        matrix=matrix, date_from=date_from, date_to=date_to
+    )
     total_label = "Всего" + (
         " (<a href='%s'>сбросить фильтр лимита</a>)" % html.escape(all_href, quote=True) if stake else ""
     )
@@ -376,8 +464,14 @@ def dashboard_view(msg, unit="$", period="24h", room="", hero="", stake="", matr
 
     out.append("<h2>Статистика по лимитам</h2><div class=wrap><table>%s%s</table></div>" % (head, "".join(stake_rows_html)))
 
-    p_href = build_url("/", room=room, hero=hero, period=period, unit=unit, stake=stake, matrix="" if matrix == "profit" else "profit")
-    ev_href = build_url("/", room=room, hero=hero, period=period, unit=unit, stake=stake, matrix="" if matrix == "ev" else "ev")
+    p_href = build_url(
+        "/", room=room, hero=hero, period=period, unit=unit, stake=stake,
+        matrix="" if matrix == "profit" else "profit", date_from=date_from, date_to=date_to
+    )
+    ev_href = build_url(
+        "/", room=room, hero=hero, period=period, unit=unit, stake=stake,
+        matrix="" if matrix == "ev" else "ev", date_from=date_from, date_to=date_to
+    )
     out.append(
         "<div class='matrix-bar'>"
         "<strong>Матрица 13×13:</strong>"
@@ -392,9 +486,19 @@ def dashboard_view(msg, unit="$", period="24h", room="", hero="", stake="", matr
         )
     )
     if matrix in ("profit", "ev"):
-        out.append(hand_matrix_html(filtered_rows, mode=matrix, room=room, hero=hero, period=period, stake=stake))
+        out.append(
+            hand_matrix_html(
+                filtered_rows, mode=matrix, room=room, hero=hero, period=period,
+                stake=stake, date_from=date_from, date_to=date_to
+            )
+        )
 
-    out.append(graph_html(filtered_rows, unit, period, room=room, hero=hero, stake=stake, matrix=matrix))
+    out.append(
+        graph_html(
+            filtered_rows, unit, period, room=room, hero=hero, stake=stake,
+            matrix=matrix, date_from=date_from, date_to=date_to
+        )
+    )
 
     f_stat = calculate_stats(filtered_rows) or total
     out.append(
@@ -419,23 +523,49 @@ def dashboard_view(msg, unit="$", period="24h", room="", hero="", stake="", matr
 def hands_view(q):
     pos = q.get("pos", [""])[0]
     res = q.get("res", [""])[0]
-    combo = q.get("combo", [""])[0].strip()
     stake = q.get("stake", [""])[0].strip()
+    date_from = q.get("date_from", [""])[0].strip()
+    date_to = q.get("date_to", [""])[0].strip()
     period = q.get("period", ["24h"])[0]
-    if period not in dict(PERIODS):
+    if period not in dict(PERIODS) and period != "custom":
         period = "24h"
+
+    c1 = q.get("c1", [""])[0].strip().upper()
+    c2 = q.get("c2", [""])[0].strip().upper()
+    suit = q.get("suit", [""])[0].strip().lower()
+    if c1 not in RANKS:
+        c1 = ""
+    if c2 not in RANKS:
+        c2 = ""
+    if suit not in ("s", "o"):
+        suit = ""
+
+    legacy_combo = q.get("combo", [""])[0].strip()
+    if legacy_combo and not c1 and not c2:
+        c1, c2, suit = parse_combo_parts(legacy_combo)
+
+    sort_by = q.get("sort", ["ts"])[0]
+    if sort_by not in ("ts", "pot", "net", "ev"):
+        sort_by = "ts"
+    sort_dir = q.get("dir", ["desc"])[0]
+    if sort_dir not in ("asc", "desc"):
+        sort_dir = "desc"
 
     with closing(connect_db()) as conn:
         rooms, heroes = get_profiles(conn)
         room = q.get("room", [rooms[0]])[0]
         hero = q.get("hero", [heroes[0]])[0]
-        rows = query_rows(conn, period=period, room=room, hero=hero, desc=True)
-        controls = top_controls(conn, period, room, hero, "/hands", "$", stake)
+        rows = query_rows(conn, period=period, room=room, hero=hero, desc=True, date_from=date_from, date_to=date_to)
+        extra_h = {"pos": pos, "res": res, "c1": c1, "c2": c2, "suit": suit, "sort": sort_by, "dir": sort_dir}
+        controls = top_controls(
+            conn, period, room, hero, "/hands", "$", stake,
+            date_from=date_from, date_to=date_to, extra_hidden=extra_h
+        )
 
     if stake:
         rows = [r for r in rows if stake_label(r["sb"] or 0.0, r["bb"] or 0.0) == stake]
-    if combo:
-        rows = [r for r in rows if normalize_combo(r["cards"]) == combo]
+    if c1 or c2 or suit:
+        rows = [r for r in rows if match_hand_filter(r["cards"], c1, c2, suit)]
     if pos:
         rows = [r for r in rows if r["pos"] == pos]
     if res == "won":
@@ -449,20 +579,46 @@ def hands_view(q):
     elif res == "ev":
         rows = [r for r in rows if r["ev_net"] is not None]
 
+    reverse = sort_dir == "desc"
+    if sort_by == "ts":
+        rows.sort(key=lambda r: r["ts"] or "", reverse=reverse)
+    elif sort_by == "pot":
+        rows.sort(key=lambda r: r["pot"] or 0.0, reverse=reverse)
+    elif sort_by == "net":
+        rows.sort(key=lambda r: r["net"] or 0.0, reverse=reverse)
+    elif sort_by == "ev":
+        rows.sort(
+            key=lambda r: (r["ev_net"] is not None, r["ev_net"] if r["ev_net"] is not None else -1e18),
+            reverse=reverse,
+        )
+
     opt = lambda v, t, cur: "<option value='%s'%s>%s</option>" % (
         html.escape(v, quote=True),
         " selected" if v == cur else "",
         html.escape(t),
     )
+    rank_opts_1 = opt("", "Карта 1", c1) + "".join(opt(rk, rk, c1) for rk in HAND_RANKS)
+    rank_opts_2 = opt("", "Карта 2", c2) + "".join(opt(rk, rk, c2) for rk in HAND_RANKS)
+    suit_opts = "".join(
+        opt(v, t, suit)
+        for v, t in [("", "Suited + Unsuited"), ("s", "Suited (s)"), ("o", "Unsuited (o)")]
+    )
+
     form = (
         controls
         + "<form>"
         "<input type=hidden name=room value='%s'>"
         "<input type=hidden name=hero value='%s'>"
         "<input type=hidden name=period value='%s'>"
+        "<input type=hidden name=date_from value='%s'>"
+        "<input type=hidden name=date_to value='%s'>"
+        "<input type=hidden name=sort value='%s'>"
+        "<input type=hidden name=dir value='%s'>"
         "<select name=pos>%s</select>"
         "<select name=res>%s</select>"
-        "<input type=text name=combo value='%s' placeholder='Рука (напр. AKs)' style='max-width:140px;flex:0'>"
+        "<select name=c1 title='Первая карта'>%s</select>"
+        "<select name=c2 title='Вторая карта'>%s</select>"
+        "<select name=suit title='Тип масти'>%s</select>"
         "<input type=text name=stake value='%s' placeholder='Лимит' style='max-width:170px;flex:0'>"
         "<button>Показать</button>"
         "</form>"
@@ -470,6 +626,10 @@ def hands_view(q):
             html.escape(room, quote=True),
             html.escape(hero, quote=True),
             html.escape(period, quote=True),
+            html.escape(date_from, quote=True),
+            html.escape(date_to, quote=True),
+            html.escape(sort_by, quote=True),
+            html.escape(sort_dir, quote=True),
             opt("", "Все позиции", pos) + "".join(opt(p, p, pos) for p in ORDER),
             "".join(
                 opt(v, t, res)
@@ -482,18 +642,48 @@ def hands_view(q):
                     ("ev", "Только All-in EV"),
                 ]
             ),
-            html.escape(combo, quote=True),
+            rank_opts_1,
+            rank_opts_2,
+            suit_opts,
             html.escape(stake, quote=True),
         )
     )
+
+    def sort_th(col_key, title):
+        is_act = sort_by == col_key
+        next_dir = ("asc" if sort_dir == "desc" else "desc") if is_act else "desc"
+        arrow = (" ▼" if sort_dir == "desc" else " ▲") if is_act else " ↕"
+        href = build_url(
+            "/hands", room=room, hero=hero, period=period, date_from=date_from, date_to=date_to,
+            pos=pos, res=res, c1=c1, c2=c2, suit=suit, stake=stake, sort=col_key, dir=next_dir
+        )
+        cls_s = "sort-link active" if is_act else "sort-link"
+        return "<th><a class='%s' href='%s'>%s%s</a></th>" % (
+            cls_s, html.escape(href, quote=True), html.escape(title), arrow
+        )
+
+    thead = (
+        "<tr>%s<th>Лимит</th><th>Позиция</th><th>Карты</th>%s%s%s</tr>"
+        % (
+            sort_th("ts", "Время"),
+            sort_th("pot", "Банк"),
+            sort_th("net", "Результат"),
+            sort_th("ev", "All-in EV"),
+        )
+    )
+
     trs = "".join(
-        "<tr><td><a href='/hand?id=%s'>%s</a></td><td>%s</td><td>%s</td><td>%s</td><td class=%s>%+.1f bb</td><td>%s</td></tr>"
+        "<tr><td><a href='/hand?id=%s'>%s</a></td><td>%s</td><td>%s</td><td>%s</td>"
+        "<td>$%.2f <span class='mut'>(%.1f bb)</span></td>"
+        "<td class=%s>%+.1f bb</td><td>%s</td></tr>"
         % (
             html.escape(r["id"], quote=True),
             html.escape(r["ts"]),
             html.escape(stake_label(r["sb"] or 0.0, r["bb"] or 0.0)),
             html.escape(r["pos"]),
             fmt_cards(r["cards"]),
+            r["pot"] or 0.0,
+            ((r["pot"] or 0.0) / r["bb"]) if r["bb"] else 0.0,
             cls(r["net"]),
             (r["net"] / r["bb"]) if r["bb"] else 0.0,
             ("%+.1f bb" % (r["ev_net"] / r["bb"])) if (r["ev_net"] is not None and r["bb"]) else "—",
@@ -501,8 +691,7 @@ def hands_view(q):
         for r in rows[:300]
     )
     return render_page(
-        "<h2>Раздачи (%d)</h2>%s<div class=wrap><table><tr><th>Время</th><th>Лимит</th><th>Позиция</th><th>Карты</th>"
-        "<th>Результат</th><th>All-in EV</th></tr>%s</table></div>" % (len(rows), form, trs),
+        "<h2>Раздачи (%d)</h2>%s<div class=wrap><table>%s%s</table></div>" % (len(rows), form, thead, trs),
         room=room,
         hero=hero,
     )

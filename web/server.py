@@ -34,7 +34,9 @@ class TrackerHandler(BaseHTTPRequestHandler):
             hero = q.get("hero", [""])[0]
             stake = q.get("stake", [""])[0]
             matrix = q.get("matrix", [""])[0]
-            self.reply(dashboard_view(q.get("msg", [""])[0], unit, period, room, hero, stake, matrix))
+            date_from = q.get("date_from", [""])[0]
+            date_to = q.get("date_to", [""])[0]
+            self.reply(dashboard_view(q.get("msg", [""])[0], unit, period, room, hero, stake, matrix, date_from, date_to))
 
     def do_POST(self):
         t0 = time.time()
@@ -43,6 +45,8 @@ class TrackerHandler(BaseHTTPRequestHandler):
         room = data.get("room", [""])[0]
         hero = data.get("hero", [""])[0]
         period = data.get("period", ["24h"])[0]
+        date_from = data.get("date_from", [""])[0]
+        date_to = data.get("date_to", [""])[0]
         if action == "recalc_ev":
             cand, upd = recalculate_ev_only()
             msg = "Пересчёт EV завершён (%d/%d all-in) за %.2f сек" % (upd, cand, time.time() - t0)
@@ -56,7 +60,7 @@ class TrackerHandler(BaseHTTPRequestHandler):
                 if files
                 else "Файлы .txt по этому пути не найдены"
             )
-        self.reply("", 303, build_url("/", msg=msg, room=room, hero=hero, period=period))
+        self.reply("", 303, build_url("/", msg=msg, room=room, hero=hero, period=period, date_from=date_from, date_to=date_to))
 
 def run_server():
     HTTPServer(("127.0.0.1", PORT), TrackerHandler).serve_forever()

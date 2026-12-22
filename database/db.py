@@ -6,7 +6,10 @@ import re
 import sqlite3
 from config import DB_PATH, HAND_KEYS, PERIODS
 from core.allin_ev import ALLIN_RE
+from core.poker_math import money
 from rooms.ggpoker import extract_hand_id, parse_ggpoker_hand
+
+POT_RE = re.compile(r"Total pot \$([\d.,]+)")
 
 def connect_db():
     c = sqlite3.connect(DB_PATH, timeout=30.0)
@@ -16,7 +19,7 @@ def connect_db():
     c.execute(
         "CREATE TABLE IF NOT EXISTS hands(id TEXT PRIMARY KEY, room TEXT DEFAULT 'GGPoker', hero TEXT DEFAULT 'Hero',"
         " ts TEXT, tbl TEXT, sb REAL, bb REAL, pos TEXT,"
-        " cards TEXT, net REAL, vpip INT, pfr INT, tb INT, tbo INT, f3 INT, f3o INT, flop INT, sd INT,"
+        " cards TEXT, net REAL, pot REAL, vpip INT, pfr INT, tb INT, tbo INT, f3 INT, f3o INT, flop INT, sd INT,"
         " won INT, rake REAL, cbf_ip INT DEFAULT 0, cbf_ip_o INT DEFAULT 0, cbf_oop INT DEFAULT 0,"
         " cbf_oop_o INT DEFAULT 0, cbt_ip INT DEFAULT 0, cbt_ip_o INT DEFAULT 0, cbt_oop INT DEFAULT 0,"
         " cbt_oop_o INT DEFAULT 0, ev_net REAL, raw TEXT)"
@@ -26,6 +29,7 @@ def connect_db():
         "room": "TEXT DEFAULT 'GGPoker'",
         "hero": "TEXT DEFAULT 'Hero'",
         "sb": "REAL",
+        "pot": "REAL",
         "cbf_ip": "INT DEFAULT 0",
         "cbf_ip_o": "INT DEFAULT 0",
         "cbf_oop": "INT DEFAULT 0",
@@ -39,9 +43,20 @@ def connect_db():
     for name, decl in additions.items():
         if name not in existing:
             c.execute("ALTER TABLE hands ADD COLUMN %s %s" % (name, decl))
+
     c.execute("UPDATE hands SET room='GGPoker' WHERE room IS NULL OR room=''")
     c.execute("UPDATE hands SET hero='Hero' WHERE hero IS NULL OR hero=''")
     c.execute("UPDATE hands SET sb=ROUND(bb/2.0, 4) WHERE sb IS NULL AND bb IS NOT NULL")
+
+    missing_pot = c.execute("SELECT id, raw FROM hands WHERE pot IS NULL").fetchall()
+    if missing_pot:
+        pot_updates = []
+        for row in missing_pot:
+            m = POT_RE.search(row["raw"] or "")
+            pot_updates.append((round(money(m.group(1)), 2) if m else 0.0, row["id"]))
+        c.executemany("UPDATE hands SET pot=? WHERE id=?", pot_updates)
+        c.commit()
+
     c.execute("CREATE INDEX IF NOT EXISTS idx_hands_ts ON hands(ts)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_hands_profile ON hands(room, hero, ts)")
     return c
@@ -61,12 +76,12 @@ def get_profiles(conn):
         heroes = ["Hero"]
     return rooms, heroes
 
-def query_rows(conn, period="24h", room="", hero="", desc=False):
-    if period not in dict(PERIODS):
+def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", date_to=""):
+    if period not in dict(PERIODS) and period != "custom":
         period = "24h"
     order = "DESC" if desc else "ASC"
     cols = (
-        "id, room, hero, ts, sb, bb, pos, cards, net, vpip, pfr, tb, tbo, f3, f3o, flop, sd, won, rake, "
+        "id, room, hero, ts, sb, bb, pos, cards, net, pot, vpip, pfr, tb, tbo, f3, f3o, flop, sd, won, rake, "
         "cbf_ip, cbf_ip_o, cbf_oop, cbf_oop_o, cbt_ip, cbt_ip_o, cbt_oop, cbt_oop_o, ev_net"
     )
     where, params = [], []
@@ -76,7 +91,15 @@ def query_rows(conn, period="24h", room="", hero="", desc=False):
     if hero and hero != "ALL":
         where.append("hero = ?")
         params.append(hero)
-    if period != "all":
+
+    if date_from or date_to:
+        if date_from:
+            where.append("ts >= ?")
+            params.append(date_from.replace("-", "/") + " 00:00:00")
+        if date_to:
+            where.append("ts <= ?")
+            params.append(date_to.replace("-", "/") + " 23:59:59")
+    elif period != "all":
         now = datetime.now()
         if period == "24h":
             start = now - timedelta(hours=24)
@@ -86,6 +109,7 @@ def query_rows(conn, period="24h", room="", hero="", desc=False):
             start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         where.append("ts >= ?")
         params.append(start.strftime("%Y/%m/%d %H:%M:%S"))
+
     sql = f"SELECT {cols} FROM hands" + (" WHERE " + " AND ".join(where) if where else "") + f" ORDER BY ts {order}"
     return conn.execute(sql, params).fetchall()
 

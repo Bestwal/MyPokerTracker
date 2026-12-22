@@ -149,7 +149,8 @@ def parse_ggpoker_hand(t, calculate_ev=True):
             shows += 1
 
     tp = re.search(r"Total pot \$([\d.,]+) \| Rake \$([\d.,]+)", t)
-    rake = money(tp.group(2)) * (inv - unc) / money(tp.group(1)) if tp and money(tp.group(1)) else 0.0
+    total_pot = money(tp.group(1)) if tp else 0.0
+    rake = money(tp.group(2)) * (inv - unc) / total_pot if tp and total_pot else 0.0
     raw = t.strip()
     net = round(coll - inv + unc, 2)
     ev_net = calculate_allin_ev(raw, cards, inv, unc) if calculate_ev else None
@@ -164,6 +165,7 @@ def parse_ggpoker_hand(t, calculate_ev=True):
         pos=pos,
         cards=cards,
         net=net,
+        pot=round(total_pot, 2),
         vpip=vpip,
         pfr=pfr,
         tb=tb,
