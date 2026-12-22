@@ -1,11 +1,13 @@
-from web.views import build_url, dashboard_view, hand_view, hands_view, sessions_view
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
 import time
 from urllib.parse import parse_qs, urlparse
 from config import HERE, PORT
 from database.db import import_path, recalculate_ev_only
-from web.views import build_url, dashboard_view, hand_view, hands_view
+from web.dashboard import dashboard_view
+from web.hands_page import hand_view, hands_view
+from web.layout import build_url
+from web.sessions_page import sessions_view
 
 class TrackerHandler(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -24,12 +26,10 @@ class TrackerHandler(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         if u.path == "/sessions":
             self.reply(sessions_view(q))
-
         elif u.path == "/hands":
             self.reply(hands_view(q))
         elif u.path == "/hand":
             self.reply(hand_view(q.get("id", [""])[0], q.get("back", ["/hands"])[0]))
-
         else:
             unit = q.get("unit", ["$"])[0]
             if unit not in ("$", "bb"):
