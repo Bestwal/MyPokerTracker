@@ -24,7 +24,8 @@ class TrackerHandler(BaseHTTPRequestHandler):
         if u.path == "/hands":
             self.reply(hands_view(q))
         elif u.path == "/hand":
-            self.reply(hand_view(q.get("id", [""])[0]))
+            self.reply(hand_view(q.get("id", [""])[0], q.get("back", ["/hands"])[0]))
+
         else:
             unit = q.get("unit", ["$"])[0]
             if unit not in ("$", "bb"):

@@ -6,6 +6,7 @@ from analytics.stats import calculate_stats
 from config import HAND_RANKS, ORDER, PERIODS, RANKS
 from core.poker_math import normalize_combo, stake_label
 from database.db import connect_db, get_hand_by_id, get_profiles, query_rows
+from replay.replayer import render_replayer_html
 
 CSS = """:root{--bg:#f3f2ee;--fg:#1d2420;--mut:#68716b;--line:#d5d7d0;--felt:#1f5c3f;--neg:#a8372c;--blue:#2a63b5;--ev:#e0ad18;--card:#fff}
 @media(prefers-color-scheme:dark){:root{--bg:#141a17;--fg:#e4e8e3;--mut:#8f9a93;--line:#2c3631;--felt:#5fbf8c;--neg:#e0766a;--blue:#6aa5f0;--ev:#f2c94c;--card:#1b231f}}
@@ -20,6 +21,7 @@ th a.sort-link{color:var(--mut);text-decoration:none;display:inline-flex;align-i
 th a.sort-link:hover,th a.sort-link.active{color:var(--felt);font-weight:700}
 tr.total-row td{font-weight:700;border-top:2px solid var(--line);background:rgba(127,127,127,.06)}
 tr.active-stake td:first-child a{font-weight:700;text-decoration:underline}
+tr.hand-row{cursor:pointer}tr.hand-row:hover td{background:rgba(31,92,63,.12)}
 form{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
 input,select,button{font:inherit;padding:6px 10px;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:4px}
 input[type=date]{padding:4px 7px;font-size:13px}
@@ -672,12 +674,24 @@ def hands_view(q):
         )
     )
 
+    back_href = build_url(
+        "/hands", room=room, hero=hero, period=period, date_from=date_from, date_to=date_to,
+        pos=pos, res=res, c1=c1, c2=c2, suit=suit, stake=stake, sort=sort_by, dir=sort_dir
+    )
+
+    back_href = build_url(
+        "/hands", room=room, hero=hero, period=period, date_from=date_from, date_to=date_to,
+        pos=pos, res=res, c1=c1, c2=c2, suit=suit, stake=stake, sort=sort_by, dir=sort_dir
+    )
+
     trs = "".join(
-        "<tr><td><a href='/hand?id=%s'>%s</a></td><td>%s</td><td>%s</td><td>%s</td>"
+        "<tr class='hand-row' onclick=\"window.location='%s'\">"
+        "<td><a href='%s'>%s</a></td><td>%s</td><td>%s</td><td>%s</td>"
         "<td>$%.2f <span class='mut'>(%.1f bb)</span></td>"
         "<td class=%s>%+.1f bb</td><td>%s</td></tr>"
         % (
-            html.escape(r["id"], quote=True),
+            html.escape(build_url("/hand", id=r["id"], back=back_href), quote=True),
+            html.escape(build_url("/hand", id=r["id"], back=back_href), quote=True),
             html.escape(r["ts"]),
             html.escape(stake_label(r["sb"] or 0.0, r["bb"] or 0.0)),
             html.escape(r["pos"]),
@@ -690,27 +704,27 @@ def hands_view(q):
         )
         for r in rows[:300]
     )
+
     return render_page(
         "<h2>Раздачи (%d)</h2>%s<div class=wrap><table>%s%s</table></div>" % (len(rows), form, thead, trs),
         room=room,
         hero=hero,
     )
 
-def hand_view(hid):
+def hand_view(hid, back_url="/hands"):
     r = get_hand_by_id(hid)
     if not r:
         return render_page("<p>Раздача не найдена.</p>")
+    header = "<h2>%s · %s · %s · %s <span class=%s>%+.1f bb</span></h2>" % (
+        html.escape(r["ts"]),
+        html.escape(stake_label(r["sb"] or 0.0, r["bb"] or 0.0)),
+        html.escape(r["pos"]),
+        fmt_cards(r["cards"]),
+        cls(r["net"]),
+        (r["net"] / r["bb"]) if r["bb"] else 0.0,
+    )
     return render_page(
-        "<h2>%s · %s · %s · %s <span class=%s>%+.1f bb</span></h2><pre>%s</pre>"
-        % (
-            html.escape(r["ts"]),
-            html.escape(stake_label(r["sb"] or 0.0, r["bb"] or 0.0)),
-            html.escape(r["pos"]),
-            fmt_cards(r["cards"]),
-            cls(r["net"]),
-            (r["net"] / r["bb"]) if r["bb"] else 0.0,
-            html.escape(r["raw"]),
-        ),
+        header + render_replayer_html(r, back_url=back_url or "/hands"),
         room=r["room"] or "",
         hero=r["hero"] or "",
     )
