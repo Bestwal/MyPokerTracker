@@ -12,6 +12,10 @@ a{color:var(--felt)}nav{display:flex;flex-wrap:wrap;gap:14px;align-items:center;
 table{border-collapse:collapse;width:100%;background:var(--card);border:1px solid var(--line);font-size:13px}
 th,td{padding:7px 8px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}th:first-child,td:first-child{text-align:left}
 th{font-weight:600;color:var(--mut);font-size:12px;white-space:normal}.wrap{overflow-x:auto}
+.sessions-scroll{max-height:336px;overflow:auto;border:1px solid var(--line);background:var(--card)}
+.sessions-scroll table{border:0}
+.sessions-scroll thead th{position:sticky;top:0;background:var(--card);z-index:2;box-shadow:0 1px 0 var(--line)}
+.sessions-scroll tfoot tr.total-row td{position:sticky;bottom:0;background:var(--card);z-index:3;font-weight:700;box-shadow:0 -2px 0 var(--line)}
 th a.sort-link{color:var(--mut);text-decoration:none;display:inline-flex;align-items:center;gap:3px}
 th a.sort-link:hover,th a.sort-link.active{color:var(--felt);font-weight:700}
 tr.total-row td{font-weight:700;border-top:2px solid var(--line);background:rgba(127,127,127,.06)}
