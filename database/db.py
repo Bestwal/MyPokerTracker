@@ -7,7 +7,7 @@ import sqlite3
 from config import DB_PATH, HAND_KEYS, PERIODS
 from core.allin_ev import ALLIN_RE
 from core.poker_math import money
-from rooms.ggpoker import extract_hand_id, extract_total_rake, parse_ggpoker_hand
+from rooms.ggpoker import extract_hand_id, extract_opp_cards, extract_total_rake, parse_ggpoker_hand
 
 POT_RE = re.compile(r"Total pot \$([\d.,]+)")
 HERO_RET_RE = re.compile(r"Uncalled bet \(\$([\d.,]+)\) returned to Hero")
@@ -61,7 +61,7 @@ def connect_db():
     c.execute(
         "CREATE TABLE IF NOT EXISTS hands(id TEXT PRIMARY KEY, room TEXT DEFAULT 'GGPoker', hero TEXT DEFAULT 'Hero',"
         " ts TEXT, tbl TEXT, sb REAL, bb REAL, pos TEXT,"
-        " cards TEXT, net REAL, pot REAL, vpip INT, pfr INT, tb INT, tbo INT, f3 INT, f3o INT, flop INT, sd INT,"
+        " cards TEXT, opp_cards TEXT, net REAL, pot REAL, vpip INT, pfr INT, tb INT, tbo INT, f3 INT, f3o INT, flop INT, sd INT,"
         " won INT, rake REAL, cbf_ip INT DEFAULT 0, cbf_ip_o INT DEFAULT 0, cbf_oop INT DEFAULT 0,"
         " cbf_oop_o INT DEFAULT 0, cbt_ip INT DEFAULT 0, cbt_ip_o INT DEFAULT 0, cbt_oop INT DEFAULT 0,"
         " cbt_oop_o INT DEFAULT 0, ev_net REAL, raw TEXT)"
@@ -72,6 +72,7 @@ def connect_db():
         "hero": "TEXT DEFAULT 'Hero'",
         "sb": "REAL",
         "pot": "REAL",
+        "opp_cards": "TEXT",
         "rake_v2": "INT DEFAULT 0",
         "cbf_ip": "INT DEFAULT 0",
         "cbf_ip_o": "INT DEFAULT 0",
@@ -106,6 +107,12 @@ def connect_db():
         c.executemany("UPDATE hands SET rake=?, rake_v2=1 WHERE id=?", rake_updates)
         c.commit()
 
+    missing_opp = c.execute("SELECT id, raw FROM hands WHERE opp_cards IS NULL").fetchall()
+    if missing_opp:
+        opp_updates = [(extract_opp_cards(row["raw"] or ""), row["id"]) for row in missing_opp]
+        c.executemany("UPDATE hands SET opp_cards=? WHERE id=?", opp_updates)
+        c.commit()
+
     c.execute("CREATE INDEX IF NOT EXISTS idx_hands_ts ON hands(ts)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_hands_profile ON hands(room, hero, ts)")
     return c
@@ -130,7 +137,7 @@ def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", d
         period = "24h"
     order = "DESC" if desc else "ASC"
     cols = (
-        "id, room, hero, ts, tbl, sb, bb, pos, cards, net, pot, vpip, pfr, tb, tbo, f3, f3o, flop, sd, won, rake, "
+        "id, room, hero, ts, tbl, sb, bb, pos, cards, opp_cards, net, pot, vpip, pfr, tb, tbo, f3, f3o, flop, sd, won, rake, "
         "cbf_ip, cbf_ip_o, cbf_oop, cbf_oop_o, cbt_ip, cbt_ip_o, cbt_oop, cbt_oop_o, ev_net"
     )
     where, params = [], []
@@ -199,7 +206,7 @@ def import_path(path):
         existing_ids = {r[0] for r in c.execute("SELECT id FROM hands").fetchall()}
         seen, new = 0, 0
         batch = []
-        cols = HAND_KEYS + ["rake_v2"]
+        cols = HAND_KEYS + ["opp_cards", "rake_v2"]
         sql = "INSERT OR IGNORE INTO hands (" + ",".join(cols) + ") VALUES (%s)" % ",".join("?" * len(cols))
 
         for f in files:
@@ -215,7 +222,7 @@ def import_path(path):
                 h = parse_ggpoker_hand(part, calculate_ev=True)
                 if h:
                     existing_ids.add(h["id"])
-                    batch.append([h[k] for k in HAND_KEYS] + [1])
+                    batch.append([h[k] for k in HAND_KEYS] + [h.get("opp_cards", ""), 1])
                     if len(batch) >= 500:
                         c.executemany(sql, batch)
                         new += len(batch)

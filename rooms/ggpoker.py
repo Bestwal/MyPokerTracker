@@ -11,6 +11,23 @@ A_RE = re.compile(
 )
 SUMMARY_POT_RE = re.compile(r"Total pot \$([\d.,]+)\s*\|\s*Rake \$([\d.,]+)(.*)")
 EXTRA_FEE_RE = re.compile(r"(?:Jackpot|Bingo|Fortune|Tax|Cash\s*Drop)\s*\$([\d.,]+)", re.I)
+OPP_SHOW_LINE_RE = re.compile(r"^(.+?):\s*(?:shows|mucks)\s*\[([2-9TJQKA][shdc]\s+[2-9TJQKA][shdc])\]", re.M)
+OPP_SUMMARY_RE = re.compile(
+    r"^Seat\s+\d+:\s*(.+?)\s+(?:\([^)]*\)\s*)?(?:showed|mucked)\s*\[([2-9TJQKA][shdc]\s+[2-9TJQKA][shdc])\]",
+    re.M,
+)
+
+def extract_opp_cards(raw_text):
+    seen = {}
+    for who, cards in OPP_SHOW_LINE_RE.findall(raw_text or ""):
+        w = who.strip()
+        if w != "Hero" and w not in seen:
+            seen[w] = cards.strip()
+    for who, cards in OPP_SUMMARY_RE.findall(raw_text or ""):
+        w = who.strip()
+        if w != "Hero" and w not in seen:
+            seen[w] = cards.strip()
+    return " | ".join(seen.values())
 
 def extract_total_rake(raw_text):
     tp = SUMMARY_POT_RE.search(raw_text or "")
@@ -173,6 +190,7 @@ def parse_ggpoker_hand(t, calculate_ev=True):
         bb=money(m.group(3)),
         pos=pos,
         cards=cards,
+        opp_cards=extract_opp_cards(raw),
         net=net,
         pot=round(total_pot, 2),
         vpip=vpip,

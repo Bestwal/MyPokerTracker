@@ -36,6 +36,16 @@ def match_hand_filter(cards_str, c1, c2, suit_type):
         return r1 == target or r2 == target
     return True
 
+def match_opp_filter(opp_cards_str, oc1, oc2, osuit):
+    if not oc1 and not oc2 and not osuit:
+        return True
+    if not opp_cards_str:
+        return False
+    for hand in opp_cards_str.split("|"):
+        if match_hand_filter(hand.strip(), oc1, oc2, osuit):
+            return True
+    return False
+
 def hands_view(q):
     pos = q.get("pos", [""])[0]
     res = q.get("res", [""])[0]
@@ -58,6 +68,16 @@ def hands_view(q):
     if suit not in ("s", "o"):
         suit = ""
 
+    oc1 = q.get("oc1", [""])[0].strip().upper()
+    oc2 = q.get("oc2", [""])[0].strip().upper()
+    osuit = q.get("osuit", [""])[0].strip().lower()
+    if oc1 not in RANKS:
+        oc1 = ""
+    if oc2 not in RANKS:
+        oc2 = ""
+    if osuit not in ("s", "o"):
+        osuit = ""
+
     legacy_combo = q.get("combo", [""])[0].strip()
     if legacy_combo and not c1 and not c2:
         c1, c2, suit = parse_combo_parts(legacy_combo)
@@ -77,7 +97,10 @@ def hands_view(q):
             conn, period=period, room=room, hero=hero, desc=True,
             date_from=date_from, date_to=date_to, ts_from=ts_from, ts_to=ts_to
         )
-        extra_h = {"pos": pos, "res": res, "c1": c1, "c2": c2, "suit": suit, "sort": sort_by, "dir": sort_dir}
+        extra_h = {
+            "pos": pos, "res": res, "c1": c1, "c2": c2, "suit": suit,
+            "oc1": oc1, "oc2": oc2, "osuit": osuit, "sort": sort_by, "dir": sort_dir
+        }
         controls = top_controls(
             conn, period, room, hero, "/hands", "$", stake,
             date_from=date_from, date_to=date_to, extra_hidden=extra_h
@@ -95,6 +118,8 @@ def hands_view(q):
         rows = [r for r in rows if stake_label(r["sb"] or 0.0, r["bb"] or 0.0, r["tbl"], r["id"]) == stake]
     if c1 or c2 or suit:
         rows = [r for r in rows if match_hand_filter(r["cards"], c1, c2, suit)]
+    if oc1 or oc2 or osuit:
+        rows = [r for r in rows if match_opp_filter(r["opp_cards"], oc1, oc2, osuit)]
     if pos:
         rows = [r for r in rows if r["pos"] == pos]
     if res == "won":
@@ -132,6 +157,12 @@ def hands_view(q):
         opt(v, t, suit)
         for v, t in [("", "Suited + Offsuit"), ("s", "Suited (s)"), ("o", "Offsuit (o)")]
     )
+    opp_opts_1 = opt("", "Опп 1", oc1) + "".join(opt(rk, rk, oc1) for rk in HAND_RANKS)
+    opp_opts_2 = opt("", "Опп 2", oc2) + "".join(opt(rk, rk, oc2) for rk in HAND_RANKS)
+    opp_suit_opts = "".join(
+        opt(v, t, osuit)
+        for v, t in [("", "Масть опп."), ("s", "Опп Suited (s)"), ("o", "Опп Offsuit (o)")]
+    )
     stake_opts = opt("", "Все лимиты", stake) + "".join(opt(st, st, stake) for st in available_stakes)
 
     form = (
@@ -148,10 +179,15 @@ def hands_view(q):
         "<input type=hidden name=dir value='%s'>"
         "<select name=pos>%s</select>"
         "<select name=res>%s</select>"
-        "<select name=c1 title='Первая карта'>%s</select>"
-        "<select name=c2 title='Вторая карта'>%s</select>"
-        "<select name=suit title='Тип масти'>%s</select>"
         "<select name=stake title='Лимит'>%s</select>"
+        "<span class='mut' style='font-size:13px'>Hero:</span>"
+        "<select name=c1 title='Первая карта Hero'>%s</select>"
+        "<select name=c2 title='Вторая карта Hero'>%s</select>"
+        "<select name=suit title='Тип масти Hero'>%s</select>"
+        "<span class='mut' style='font-size:13px'>Опп:</span>"
+        "<select name=oc1 title='Первая карта оппонента'>%s</select>"
+        "<select name=oc2 title='Вторая карта оппонента'>%s</select>"
+        "<select name=osuit title='Тип масти оппонента'>%s</select>"
         "<button>Показать</button>"
         "</form>"
         % (
@@ -176,10 +212,13 @@ def hands_view(q):
                     ("ev", "Только All-in EV"),
                 ]
             ),
+            stake_opts,
             rank_opts_1,
             rank_opts_2,
             suit_opts,
-            stake_opts,
+            opp_opts_1,
+            opp_opts_2,
+            opp_suit_opts,
         )
     )
 
@@ -189,7 +228,8 @@ def hands_view(q):
         arrow = (" ▼" if sort_dir == "desc" else " ▲") if is_act else " ↕"
         href = build_url(
             "/hands", room=room, hero=hero, period=period, date_from=date_from, date_to=date_to,
-            ts_from=ts_from, ts_to=ts_to, pos=pos, res=res, c1=c1, c2=c2, suit=suit, stake=stake, sort=col_key, dir=next_dir
+            ts_from=ts_from, ts_to=ts_to, pos=pos, res=res, c1=c1, c2=c2, suit=suit,
+            oc1=oc1, oc2=oc2, osuit=osuit, stake=stake, sort=col_key, dir=next_dir
         )
         cls_s = "sort-link active" if is_act else "sort-link"
         return "<th><a class='%s' href='%s'>%s%s</a></th>" % (
@@ -197,7 +237,7 @@ def hands_view(q):
         )
 
     thead = (
-        "<tr>%s<th>Лимит</th><th>Позиция</th><th>Карты</th>%s%s%s</tr>"
+        "<tr>%s<th>Лимит</th><th>Позиция</th><th>Карты</th><th>Карты опп.</th>%s%s%s</tr>"
         % (
             sort_th("ts", "Время"),
             sort_th("pot", "Банк"),
@@ -208,12 +248,13 @@ def hands_view(q):
 
     back_href = build_url(
         "/hands", room=room, hero=hero, period=period, date_from=date_from, date_to=date_to,
-        ts_from=ts_from, ts_to=ts_to, pos=pos, res=res, c1=c1, c2=c2, suit=suit, stake=stake, sort=sort_by, dir=sort_dir
+        ts_from=ts_from, ts_to=ts_to, pos=pos, res=res, c1=c1, c2=c2, suit=suit,
+        oc1=oc1, oc2=oc2, osuit=osuit, stake=stake, sort=sort_by, dir=sort_dir
     )
 
     trs = "".join(
         "<tr class='hand-row' onclick=\"window.location='%s'\">"
-        "<td><a href='%s'>%s</a></td><td>%s</td><td>%s</td><td>%s</td>"
+        "<td><a href='%s'>%s</a></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td>"
         "<td>$%.2f <span class='mut'>(%.1f bb)</span></td>"
         "<td class=%s>$%+.2f</td><td>%s</td></tr>"
         % (
@@ -223,6 +264,7 @@ def hands_view(q):
             html.escape(stake_label(r["sb"] or 0.0, r["bb"] or 0.0, r["tbl"], r["id"])),
             html.escape(r["pos"]),
             fmt_cards(r["cards"]),
+            fmt_cards(r["opp_cards"]) if r["opp_cards"] else "<span class='mut'>—</span>",
             r["pot"] or 0.0,
             ((r["pot"] or 0.0) / r["bb"]) if r["bb"] else 0.0,
             cls(r["net"]),
@@ -231,8 +273,14 @@ def hands_view(q):
         )
         for r in rows[:300]
     )
+
+    total_net = sum((r["net"] or 0.0) for r in rows)
+    summary_badge = (
+        " · Профит: <span class='%s'>$%+.2f</span>" % (cls(total_net), total_net)
+        if rows else ""
+    )
     return render_page(
-        "<h2>Раздачи (%d)</h2>%s<div class=wrap><table>%s%s</table></div>" % (len(rows), form, thead, trs),
+        "<h2>Раздачи (%d%s)</h2>%s<div class=wrap><table>%s%s</table></div>" % (len(rows), summary_badge, form, thead, trs),
         room=room,
         hero=hero,
     )

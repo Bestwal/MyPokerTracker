@@ -32,7 +32,8 @@ def positions(seats, btn):
     return {s[(i + k) % n]: names[k] for k in range(n)}
 
 def card_id(code):
-    return RANKS[code[0]] * 4 + SUITS[code[1]]
+    return (RANKS[code[0]], SUITS[code[1]])
+
 
 def normalize_combo(cards_str):
     parts = (cards_str or "").strip().split()
@@ -62,8 +63,7 @@ def fast_hand_rank(cards):
     rc = [0] * 13
     rm = 0
     for c in cards:
-        r = c >> 2
-        s = c & 3
+        r, s = c
         bit = 1 << r
         sc[s] += 1
         sm[s] |= bit
