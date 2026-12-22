@@ -1,20 +1,38 @@
-from config import FULL_DECK, RANKS, SUITS
-
-STRAIGHT_TABLE = [0] * 8192
-for _mask in range(8192):
-    _best = 0
-    for _top in range(12, 3, -1):
-        if ((_mask >> (_top - 4)) & 0x1F) == 0x1F:
-            _best = _top + 2
-            break
-    if not _best and (_mask & 0x100F) == 0x100F:
-        _best = 5
-    STRAIGHT_TABLE[_mask] = _best
-
+from config import RANKS, SUITS
 
 def money(s):
     return float(s.replace(",", ""))
 
+def is_rush_hand(tbl="", hand_id=""):
+    t = (tbl or "").lower()
+    h = (hand_id or "").upper()
+    return "rush" in t or h.startswith("RC")
+
+def stake_label(sb, bb, tbl="", hand_id=""):
+    sb = sb if sb else round((bb or 0.0) / 2.0, 4)
+    bb = bb or 0.0
+    fmt = lambda v: ("$%.2f" % v).rstrip("0").rstrip(".") if v < 0.05 else "$%.2f" % v
+    game = "Rush & Cash" if is_rush_hand(tbl, hand_id) else "NL Holdem"
+    return "%s/%s %s" % (fmt(sb), fmt(bb), game)
+
+def positions(seats, btn):
+    s = sorted(seats)
+    n = len(s)
+    i = s.index(btn)
+    if n == 2:
+        names = ["BTN/SB", "BB"]
+    elif n == 3:
+        names = ["BTN", "SB", "BB"]
+    elif n == 4:
+        names = ["BTN", "SB", "BB", "CO"]
+    elif n == 5:
+        names = ["BTN", "SB", "BB", "HJ", "CO"]
+    else:
+        names = ["BTN", "SB", "BB", "UTG"] + [f"UTG+{k}" for k in range(1, n - 5)] + ["HJ", "CO"]
+    return {s[(i + k) % n]: names[k] for k in range(n)}
+
+def card_id(code):
+    return RANKS[code[0]] * 4 + SUITS[code[1]]
 
 def normalize_combo(cards_str):
     parts = (cards_str or "").strip().split()
@@ -25,101 +43,77 @@ def normalize_combo(cards_str):
     if r1 not in RANKS or r2 not in RANKS:
         return None
     if RANKS[r1] < RANKS[r2]:
-        r1, r2 = r2, r1
-        s1, s2 = s2, s1
+        r1, s1, r2, s2 = r2, s2, r1, s1
     if r1 == r2:
         return r1 + r2
     return r1 + r2 + ("s" if s1 == s2 else "o")
 
+def _straight_top(mask):
+    m = mask & (mask >> 1) & (mask >> 2) & (mask >> 3) & (mask >> 4)
+    if m:
+        return m.bit_length() + 3
+    if (mask & 0x100F) == 0x100F:
+        return 3
+    return -1
 
-def stake_label(sb, bb):
-    if not bb:
-        return "Unknown"
-    if not sb:
-        sb = round(bb / 2, 4)
-    fmt = lambda v: ("%.2f" % v).rstrip("0").rstrip(".") if v >= 1 else ("%.2f" % v)
-    return "$%s/$%s NL Holdem" % (fmt(sb), fmt(bb))
-
-
-def positions(seats, button):
-    seats = sorted(seats)
-    cand = [s for s in seats if s <= button]
-    i = seats.index(cand[-1] if cand else seats[-1])
-    order = seats[i:] + seats[:i]
-    n = len(order)
-    names = ["BTN/SB", "BB"] if n == 2 else ["BTN", "SB", "BB"] + ["UTG", "HJ", "CO"][max(0, 6 - n):]
-    return dict(zip(order, names))
-
-
-def card_id(card):
-    card = card.strip()
-    if len(card) != 2 or card[0] not in RANKS or card[1] not in SUITS:
-        raise ValueError("bad card")
-    return RANKS[card[0]], SUITS[card[1]]
-
-
-def fast_hand_rank(seven):
-    suit_masks = [0, 0, 0, 0]
-    rank_counts = [0] * 13
-    all_mask = 0
-    for r, suit in seven:
+def fast_hand_rank(cards):
+    sc = [0, 0, 0, 0]
+    sm = [0, 0, 0, 0]
+    rc = [0] * 13
+    rm = 0
+    for c in cards:
+        r = c >> 2
+        s = c & 3
         bit = 1 << r
-        suit_masks[suit] |= bit
-        all_mask |= bit
-        rank_counts[r] += 1
+        sc[s] += 1
+        sm[s] |= bit
+        rc[r] += 1
+        rm |= bit
 
-    def pack(category, *ranks):
-        value = category << 24
-        for i, rank in enumerate(ranks[:5]):
-            value |= (rank + 2) << (16 - 4 * i)
-        return value
+    for s in range(4):
+        if sc[s] >= 5:
+            fm = sm[s]
+            sf = _straight_top(fm)
+            if sf >= 0:
+                return (8, sf)
+            top5 = []
+            for r in range(12, -1, -1):
+                if fm & (1 << r):
+                    top5.append(r)
+                    if len(top5) == 5:
+                        break
+            return (5, *top5)
 
-    for suit in range(4):
-        if suit_masks[suit].bit_count() >= 5:
-            sf = STRAIGHT_TABLE[suit_masks[suit]]
-            if sf:
-                return (8 << 24) | (sf << 16)
+    quads, trips, pairs, singles = [], [], [], []
+    for r in range(12, -1, -1):
+        cnt = rc[r]
+        if cnt == 4:
+            quads.append(r)
+        elif cnt == 3:
+            trips.append(r)
+        elif cnt == 2:
+            pairs.append(r)
+        elif cnt == 1:
+            singles.append(r)
 
-    quads = [r for r in range(12, -1, -1) if rank_counts[r] == 4]
     if quads:
         q = quads[0]
-        kicker = max(r for r in range(12, -1, -1) if r != q and rank_counts[r])
-        return pack(7, q, kicker)
+        k = max(r for r in range(12, -1, -1) if rc[r] > 0 and r != q)
+        return (7, q, k)
+    if len(trips) >= 2:
+        return (6, trips[0], trips[1])
+    if trips and pairs:
+        return (6, trips[0], pairs[0])
 
-    trips = [r for r in range(12, -1, -1) if rank_counts[r] >= 3]
-    pairs_or_better = [r for r in range(12, -1, -1) if rank_counts[r] >= 2]
-    if trips:
-        t = trips[0]
-        other_pair = next((r for r in pairs_or_better if r != t), None)
-        if other_pair is not None:
-            return pack(6, t, other_pair)
-
-    flushes = []
-    for suit in range(4):
-        if suit_masks[suit].bit_count() >= 5:
-            ranks = [r for r in range(12, -1, -1) if (suit_masks[suit] >> r) & 1][:5]
-            flushes.append(ranks)
-    if flushes:
-        return pack(5, *max(flushes))
-
-    straight = STRAIGHT_TABLE[all_mask]
-    if straight:
-        return (4 << 24) | (straight << 16)
+    st = _straight_top(rm)
+    if st >= 0:
+        return (4, st)
 
     if trips:
-        t = trips[0]
-        kickers = [r for r in range(12, -1, -1) if r != t and rank_counts[r]][:2]
-        return pack(3, t, *kickers)
-
-    pairs = [r for r in range(12, -1, -1) if rank_counts[r] >= 2]
+        return (3, trips[0], singles[0], singles[1])
     if len(pairs) >= 2:
-        p1, p2 = pairs[:2]
-        kicker = next(r for r in range(12, -1, -1) if r not in (p1, p2) and rank_counts[r])
-        return pack(2, p1, p2, kicker)
+        k = max(pairs[2:] + singles)
+        return (2, pairs[0], pairs[1], k)
     if pairs:
-        p = pairs[0]
-        kickers = [r for r in range(12, -1, -1) if r != p and rank_counts[r]][:3]
-        return pack(1, p, *kickers)
-
-    high = [r for r in range(12, -1, -1) if rank_counts[r]][:5]
-    return pack(0, *high)
+        return (1, pairs[0], singles[0], singles[1], singles[2])
+    return (0, singles[0], singles[1], singles[2], singles[3], singles[4])

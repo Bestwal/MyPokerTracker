@@ -9,6 +9,16 @@ A_RE = re.compile(
     r"^(\S+): (posts small blind|posts big blind|posts missed blind|folds|checks|calls|bets|raises|shows)\b"
     r"(?: \$([\d.,]+))?(?: to \$([\d.,]+))?"
 )
+SUMMARY_POT_RE = re.compile(r"Total pot \$([\d.,]+)\s*\|\s*Rake \$([\d.,]+)(.*)")
+EXTRA_FEE_RE = re.compile(r"(?:Jackpot|Bingo|Fortune|Tax|Cash\s*Drop)\s*\$([\d.,]+)", re.I)
+
+def extract_total_rake(raw_text):
+    tp = SUMMARY_POT_RE.search(raw_text or "")
+    if not tp:
+        return 0.0, 0.0
+    total_pot = money(tp.group(1))
+    total_rake = money(tp.group(2)) + sum(money(v) for v in EXTRA_FEE_RE.findall(tp.group(3)))
+    return total_pot, total_rake
 
 def extract_hand_id(chunk):
     m = H_RE.match(chunk.lstrip())
@@ -148,10 +158,9 @@ def parse_ggpoker_hand(t, calculate_ev=True):
         if act == "shows":
             shows += 1
 
-    tp = re.search(r"Total pot \$([\d.,]+) \| Rake \$([\d.,]+)", t)
-    total_pot = money(tp.group(1)) if tp else 0.0
-    rake = money(tp.group(2)) * (inv - unc) / total_pot if tp and total_pot else 0.0
     raw = t.strip()
+    total_pot, total_rake = extract_total_rake(raw)
+    rake = total_rake * (inv - unc) / total_pot if total_pot else 0.0
     net = round(coll - inv + unc, 2)
     ev_net = calculate_allin_ev(raw, cards, inv, unc) if calculate_ev else None
     result = dict(

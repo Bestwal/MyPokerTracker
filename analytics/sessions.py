@@ -1,6 +1,6 @@
 from datetime import datetime
 from analytics.stats import calculate_stats
-from core.poker_math import stake_label
+from core.poker_math import is_rush_hand, stake_label
 
 TS_FMT = "%Y/%m/%d %H:%M:%S"
 
@@ -58,10 +58,10 @@ def build_sessions(rows, gap_minutes=15):
         dur_min = int(round((dt_end - dt_start).total_seconds() / 60)) if (dt_start and dt_end) else 0
         hands_per_hour = int(round(st["n"] / (dur_min / 60.0))) if dur_min >= 5 else st["n"]
 
-        stake_pairs = {(r["bb"] or 0.0, r["sb"] or 0.0) for r in chunk if r["bb"]}
+        stake_pairs = {(r["bb"] or 0.0, r["sb"] or 0.0, is_rush_hand(r["tbl"], r["id"])) for r in chunk if r["bb"]}
         stakes_list = [
-            stake_label(sb_v, bb_v).replace(" NL Holdem", "")
-            for bb_v, sb_v in sorted(stake_pairs, key=lambda x: (x[0], x[1]), reverse=True)
+            stake_label(sb_v, bb_v, "RushAndCash" if rush else "").replace(" NL Holdem", "")
+            for bb_v, sb_v, rush in sorted(stake_pairs, key=lambda x: (x[0], x[1], x[2]), reverse=True)
         ]
 
         sessions.append({

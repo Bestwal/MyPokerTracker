@@ -2,7 +2,7 @@ from collections import defaultdict
 from contextlib import closing
 import html
 from analytics.stats import calculate_stats
-from core.poker_math import stake_label
+from core.poker_math import is_rush_hand, stake_label
 from database.db import connect_db, get_profiles, query_rows
 from web.components import graph_html, hand_matrix_html, stat_row
 from web.layout import build_url, cls, render_page, top_controls
@@ -46,14 +46,14 @@ def dashboard_view(msg, unit="$", period="24h", room="", hero="", stake="", matr
 
     by_stake = defaultdict(list)
     for r in all_rows:
-        by_stake[(r["bb"] or 0.0, r["sb"] or 0.0)].append(r)
+        by_stake[(r["bb"] or 0.0, r["sb"] or 0.0, is_rush_hand(r["tbl"], r["id"]))].append(r)
 
     stake_rows_html = []
     filtered_rows = all_rows
-    for bb_val, sb_val in sorted(by_stake.keys(), key=lambda x: (x[0], x[1]), reverse=True):
-        s_rows = by_stake[(bb_val, sb_val)]
+    for bb_val, sb_val, rush in sorted(by_stake.keys(), key=lambda x: (x[0], x[1], x[2]), reverse=True):
+        s_rows = by_stake[(bb_val, sb_val, rush)]
         st_stat = calculate_stats(s_rows)
-        lbl = stake_label(sb_val, bb_val)
+        lbl = stake_label(sb_val, bb_val, "RushAndCash" if rush else "")
         is_sel = stake == lbl
         if is_sel:
             filtered_rows = s_rows

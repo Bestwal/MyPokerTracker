@@ -1,7 +1,7 @@
 from contextlib import closing
 import html
 from config import HAND_RANKS, ORDER, PERIODS, RANKS
-from core.poker_math import stake_label
+from core.poker_math import is_rush_hand, stake_label
 from database.db import connect_db, get_hand_by_id, get_profiles, query_rows
 from replay.replayer import render_replayer_html
 from web.layout import build_url, cls, fmt_cards, render_page, top_controls
@@ -83,16 +83,16 @@ def hands_view(q):
             date_from=date_from, date_to=date_to, extra_hidden=extra_h
         )
 
-    stake_pairs = {(r["bb"] or 0.0, r["sb"] or 0.0) for r in rows if r["bb"]}
+    stake_pairs = {(r["bb"] or 0.0, r["sb"] or 0.0, is_rush_hand(r["tbl"], r["id"])) for r in rows if r["bb"]}
     available_stakes = [
-        stake_label(sb_v, bb_v)
-        for bb_v, sb_v in sorted(stake_pairs, key=lambda x: (x[0], x[1]), reverse=True)
+        stake_label(sb_v, bb_v, "RushAndCash" if rush else "")
+        for bb_v, sb_v, rush in sorted(stake_pairs, key=lambda x: (x[0], x[1], x[2]), reverse=True)
     ]
     if stake and stake not in available_stakes:
         available_stakes.append(stake)
 
     if stake:
-        rows = [r for r in rows if stake_label(r["sb"] or 0.0, r["bb"] or 0.0) == stake]
+        rows = [r for r in rows if stake_label(r["sb"] or 0.0, r["bb"] or 0.0, r["tbl"], r["id"]) == stake]
     if c1 or c2 or suit:
         rows = [r for r in rows if match_hand_filter(r["cards"], c1, c2, suit)]
     if pos:
@@ -220,7 +220,7 @@ def hands_view(q):
             html.escape(build_url("/hand", id=r["id"], back=back_href), quote=True),
             html.escape(build_url("/hand", id=r["id"], back=back_href), quote=True),
             html.escape(r["ts"]),
-            html.escape(stake_label(r["sb"] or 0.0, r["bb"] or 0.0)),
+            html.escape(stake_label(r["sb"] or 0.0, r["bb"] or 0.0, r["tbl"], r["id"])),
             html.escape(r["pos"]),
             fmt_cards(r["cards"]),
             r["pot"] or 0.0,
@@ -243,7 +243,7 @@ def hand_view(hid, back_url="/hands"):
         return render_page("<p>Раздача не найдена.</p>")
     header = "<h2>%s · %s · %s · %s <span class=%s>$%+.2f</span></h2>" % (
         html.escape(r["ts"]),
-        html.escape(stake_label(r["sb"] or 0.0, r["bb"] or 0.0)),
+        html.escape(stake_label(r["sb"] or 0.0, r["bb"] or 0.0, r["tbl"], r["id"])),
         html.escape(r["pos"]),
         fmt_cards(r["cards"]),
         cls(r["net"]),

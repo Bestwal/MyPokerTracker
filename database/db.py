@@ -7,9 +7,51 @@ import sqlite3
 from config import DB_PATH, HAND_KEYS, PERIODS
 from core.allin_ev import ALLIN_RE
 from core.poker_math import money
-from rooms.ggpoker import extract_hand_id, parse_ggpoker_hand
+from rooms.ggpoker import extract_hand_id, extract_total_rake, parse_ggpoker_hand
 
 POT_RE = re.compile(r"Total pot \$([\d.,]+)")
+HERO_RET_RE = re.compile(r"Uncalled bet \(\$([\d.,]+)\) returned to Hero")
+HERO_ACT_RE = re.compile(
+    r"^Hero: (posts small blind|posts big blind|posts missed blind|calls|bets|raises)\b"
+    r"(?: \$([\d.,]+))?(?: to \$([\d.,]+))?",
+    re.M,
+)
+
+def _calc_hero_rake_from_raw(raw):
+    total_pot, total_rake = extract_total_rake(raw)
+    if not total_pot or not total_rake:
+        return 0.0
+    inv = commit = unc = 0.0
+    for line in (raw or "").splitlines():
+        if line.startswith("*** SUMMARY"):
+            break
+        if line.startswith(("*** FLOP", "*** TURN", "*** RIVER")):
+            commit = 0.0
+            continue
+        u = HERO_RET_RE.match(line)
+        if u:
+            unc += money(u.group(1))
+            continue
+        a = HERO_ACT_RE.match(line)
+        if a:
+            act, amt_s, to_s = a.groups()
+            amt = money(amt_s) if amt_s else 0.0
+            to_amt = money(to_s) if to_s else 0.0
+            if act in ("posts small blind", "posts big blind"):
+                inv += amt
+                commit = amt
+            elif act == "posts missed blind":
+                inv += amt
+            elif act == "calls":
+                inv += amt
+                commit += amt
+            elif act == "bets":
+                inv += amt
+                commit = amt
+            elif act == "raises":
+                inv += to_amt - commit
+                commit = to_amt
+    return round(total_rake * max(0.0, inv - unc) / total_pot, 3)
 
 def connect_db():
     c = sqlite3.connect(DB_PATH, timeout=30.0)
@@ -30,6 +72,7 @@ def connect_db():
         "hero": "TEXT DEFAULT 'Hero'",
         "sb": "REAL",
         "pot": "REAL",
+        "rake_v2": "INT DEFAULT 0",
         "cbf_ip": "INT DEFAULT 0",
         "cbf_ip_o": "INT DEFAULT 0",
         "cbf_oop": "INT DEFAULT 0",
@@ -57,6 +100,12 @@ def connect_db():
         c.executemany("UPDATE hands SET pot=? WHERE id=?", pot_updates)
         c.commit()
 
+    need_rake = c.execute("SELECT id, raw FROM hands WHERE rake_v2 IS NULL OR rake_v2 = 0").fetchall()
+    if need_rake:
+        rake_updates = [(_calc_hero_rake_from_raw(row["raw"] or ""), row["id"]) for row in need_rake]
+        c.executemany("UPDATE hands SET rake=?, rake_v2=1 WHERE id=?", rake_updates)
+        c.commit()
+
     c.execute("CREATE INDEX IF NOT EXISTS idx_hands_ts ON hands(ts)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_hands_profile ON hands(room, hero, ts)")
     return c
@@ -81,7 +130,7 @@ def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", d
         period = "24h"
     order = "DESC" if desc else "ASC"
     cols = (
-        "id, room, hero, ts, sb, bb, pos, cards, net, pot, vpip, pfr, tb, tbo, f3, f3o, flop, sd, won, rake, "
+        "id, room, hero, ts, tbl, sb, bb, pos, cards, net, pot, vpip, pfr, tb, tbo, f3, f3o, flop, sd, won, rake, "
         "cbf_ip, cbf_ip_o, cbf_oop, cbf_oop_o, cbt_ip, cbt_ip_o, cbt_oop, cbt_oop_o, ev_net"
     )
     where, params = [], []
@@ -150,7 +199,8 @@ def import_path(path):
         existing_ids = {r[0] for r in c.execute("SELECT id FROM hands").fetchall()}
         seen, new = 0, 0
         batch = []
-        sql = "INSERT OR IGNORE INTO hands (" + ",".join(HAND_KEYS) + ") VALUES (%s)" % ",".join("?" * len(HAND_KEYS))
+        cols = HAND_KEYS + ["rake_v2"]
+        sql = "INSERT OR IGNORE INTO hands (" + ",".join(cols) + ") VALUES (%s)" % ",".join("?" * len(cols))
 
         for f in files:
             with open(f, encoding="utf-8", errors="ignore") as fp:
@@ -165,7 +215,7 @@ def import_path(path):
                 h = parse_ggpoker_hand(part, calculate_ev=True)
                 if h:
                     existing_ids.add(h["id"])
-                    batch.append([h[k] for k in HAND_KEYS])
+                    batch.append([h[k] for k in HAND_KEYS] + [1])
                     if len(batch) >= 500:
                         c.executemany(sql, batch)
                         new += len(batch)
