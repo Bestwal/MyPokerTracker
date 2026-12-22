@@ -76,7 +76,7 @@ def get_profiles(conn):
         heroes = ["Hero"]
     return rooms, heroes
 
-def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", date_to=""):
+def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", date_to="", ts_from="", ts_to=""):
     if period not in dict(PERIODS) and period != "custom":
         period = "24h"
     order = "DESC" if desc else "ASC"
@@ -92,7 +92,14 @@ def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", d
         where.append("hero = ?")
         params.append(hero)
 
-    if date_from or date_to:
+    if ts_from or ts_to:
+        if ts_from:
+            where.append("ts >= ?")
+            params.append(ts_from)
+        if ts_to:
+            where.append("ts <= ?")
+            params.append(ts_to)
+    elif date_from or date_to:
         if date_from:
             where.append("ts >= ?")
             params.append(date_from.replace("-", "/") + " 00:00:00")

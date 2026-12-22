@@ -1,3 +1,4 @@
+from web.views import build_url, dashboard_view, hand_view, hands_view, sessions_view
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
 import time
@@ -21,7 +22,10 @@ class TrackerHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
-        if u.path == "/hands":
+        if u.path == "/sessions":
+            self.reply(sessions_view(q))
+
+        elif u.path == "/hands":
             self.reply(hands_view(q))
         elif u.path == "/hand":
             self.reply(hand_view(q.get("id", [""])[0], q.get("back", ["/hands"])[0]))
