@@ -229,28 +229,31 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
     lo, hi = min(0.0, min(allv)), max(0.0, max(allv))
     span = (hi - lo) or 1.0
 
-    left, right, top, bottom = 58, 750, 18, 188
+    left, right, top, bottom = 58, 742, 18, 188
     plot_w, plot_h = right - left, bottom - top
     y = lambda v: bottom - plot_h * (v - lo) / span
     x = lambda i: left + plot_w * i / max(1, len(rows) - 1)
 
+    zero_y = y(0)
     ticks = [lo + span * i / 4 for i in range(5)]
     grid = []
     for value in ticks:
         yy = y(value)
-        label = ("$" if unit == "usd" else "") + ("%.2f" % value if unit == "usd" else "%.0f" % value)
-        grid.append(
-            "<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='var(--line)'/>"
-            "<text x='%d' y='%.1f' text-anchor='end' fill='var(--mut)' font-size='11'>%s</text>"
-            % (left, right, yy, yy, right + 43, yy + 4, label)
-        )
+        grid.append("<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='var(--line)'/>" % (left, right, yy, yy))
+        if abs(yy - zero_y) >= 14:
+            label = ("$" if unit == "usd" else "") + ("%.2f" % value if unit == "usd" else "%.0f" % value)
+            grid.append(
+                "<text x='%d' y='%.1f' text-anchor='end' fill='var(--mut)' font-size='11'>%s</text>"
+                % (right + 50, yy + 4, label)
+            )
 
-    zero_y = y(0)
+    zero_label = "$0.00" if unit == "usd" else "0"
     zero_line = (
         "<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='var(--fg)' stroke-width='1.5' stroke-dasharray='5 4' opacity='.8'/>"
-        "<text x='%d' y='%.1f' text-anchor='end' fill='var(--fg)' font-size='11' font-weight='700' style='paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round'>0</text>"
-        % (left, right, zero_y, zero_y, right - 5, max(top + 11, min(bottom - 3, zero_y - 5)))
+        "<text x='%d' y='%.1f' text-anchor='end' fill='var(--fg)' font-size='11' font-weight='700'>%s</text>"
+        % (left, right, zero_y, zero_y, right + 50, zero_y + 4, zero_label)
     )
+
     lines = []
     n_rows = len(rows)
     for values, col, _ in series:
@@ -262,10 +265,22 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
         lines.append("<polyline fill='none' stroke='var(%s)' stroke-width='2' points='%s'/>" % (col, " ".join(pts)))
 
     x_ticks = []
-    interval = max(1000, int(round((n_rows / 5) / 1000)) * 1000)
-    indices = list(range(0, n_rows, interval))
-    if not indices or indices[-1] != n_rows - 1:
+    if n_rows == 1:
+        indices = [0]
+    else:
+        raw_step = max(1, n_rows // 5)
+        if raw_step >= 1000:
+            interval = max(1000, int(round(raw_step / 1000)) * 1000)
+        elif raw_step >= 100:
+            interval = max(100, int(round(raw_step / 100)) * 100)
+        else:
+            interval = max(1, raw_step)
+        indices = list(range(0, n_rows - 1, interval))
+        last_x = x(n_rows - 1)
+        while indices and (last_x - x(indices[-1])) < 48:
+            indices.pop()
         indices.append(n_rows - 1)
+
     for idx in indices:
         x_ticks.append("<text x='%.1f' y='205' text-anchor='middle' fill='var(--mut)' font-size='10'>%d</text>" % (x(idx), idx + 1))
 
@@ -293,7 +308,7 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
         "<p class='mut chart-legend'>%s</p>"
         "<svg viewBox='0 0 800 222' role='img' aria-label='%s'>"
         "%s%s%s%s"
-        "<text x='404' y='220' text-anchor='middle' fill='var(--mut)' font-size='11'>Номер раздачи</text>"
+        "<text x='400' y='220' text-anchor='middle' fill='var(--mut)' font-size='11'>Номер раздачи</text>"
         "<text x='8' y='12' fill='var(--mut)' font-size='11'>%s</text>"
         "</svg>"
         % (
@@ -476,7 +491,6 @@ def dashboard_view(msg, unit="$", period="24h", room="", hero="", stake="", matr
     )
     out.append(
         "<div class='matrix-bar'>"
-        "<strong>Матрица 13×13:</strong>"
         "<a class='btn-link%s' href='%s'>PROFIT ($)</a>"
         "<a class='btn-link%s' href='%s'>All-in EV ($)</a>"
         "</div>"
@@ -564,6 +578,14 @@ def hands_view(q):
             date_from=date_from, date_to=date_to, extra_hidden=extra_h
         )
 
+    stake_pairs = {(r["bb"] or 0.0, r["sb"] or 0.0) for r in rows if r["bb"]}
+    available_stakes = [
+        stake_label(sb_v, bb_v)
+        for bb_v, sb_v in sorted(stake_pairs, key=lambda x: (x[0], x[1]), reverse=True)
+    ]
+    if stake and stake not in available_stakes:
+        available_stakes.append(stake)
+
     if stake:
         rows = [r for r in rows if stake_label(r["sb"] or 0.0, r["bb"] or 0.0) == stake]
     if c1 or c2 or suit:
@@ -603,8 +625,9 @@ def hands_view(q):
     rank_opts_2 = opt("", "Карта 2", c2) + "".join(opt(rk, rk, c2) for rk in HAND_RANKS)
     suit_opts = "".join(
         opt(v, t, suit)
-        for v, t in [("", "Suited + Unsuited"), ("s", "Suited (s)"), ("o", "Unsuited (o)")]
+        for v, t in [("", "Suited + Offsuit"), ("s", "Suited (s)"), ("o", "Offsuit (o)")]
     )
+    stake_opts = opt("", "Все лимиты", stake) + "".join(opt(st, st, stake) for st in available_stakes)
 
     form = (
         controls
@@ -621,7 +644,7 @@ def hands_view(q):
         "<select name=c1 title='Первая карта'>%s</select>"
         "<select name=c2 title='Вторая карта'>%s</select>"
         "<select name=suit title='Тип масти'>%s</select>"
-        "<input type=text name=stake value='%s' placeholder='Лимит' style='max-width:170px;flex:0'>"
+        "<select name=stake title='Лимит'>%s</select>"
         "<button>Показать</button>"
         "</form>"
         % (
@@ -647,7 +670,7 @@ def hands_view(q):
             rank_opts_1,
             rank_opts_2,
             suit_opts,
-            html.escape(stake, quote=True),
+            stake_opts,
         )
     )
 
@@ -679,16 +702,11 @@ def hands_view(q):
         pos=pos, res=res, c1=c1, c2=c2, suit=suit, stake=stake, sort=sort_by, dir=sort_dir
     )
 
-    back_href = build_url(
-        "/hands", room=room, hero=hero, period=period, date_from=date_from, date_to=date_to,
-        pos=pos, res=res, c1=c1, c2=c2, suit=suit, stake=stake, sort=sort_by, dir=sort_dir
-    )
-
     trs = "".join(
         "<tr class='hand-row' onclick=\"window.location='%s'\">"
         "<td><a href='%s'>%s</a></td><td>%s</td><td>%s</td><td>%s</td>"
         "<td>$%.2f <span class='mut'>(%.1f bb)</span></td>"
-        "<td class=%s>%+.1f bb</td><td>%s</td></tr>"
+        "<td class=%s>$%+.2f</td><td>%s</td></tr>"
         % (
             html.escape(build_url("/hand", id=r["id"], back=back_href), quote=True),
             html.escape(build_url("/hand", id=r["id"], back=back_href), quote=True),
@@ -699,12 +717,11 @@ def hands_view(q):
             r["pot"] or 0.0,
             ((r["pot"] or 0.0) / r["bb"]) if r["bb"] else 0.0,
             cls(r["net"]),
-            (r["net"] / r["bb"]) if r["bb"] else 0.0,
-            ("%+.1f bb" % (r["ev_net"] / r["bb"])) if (r["ev_net"] is not None and r["bb"]) else "—",
+            r["net"] or 0.0,
+            ("$%+.2f" % r["ev_net"]) if r["ev_net"] is not None else "—",
         )
         for r in rows[:300]
     )
-
     return render_page(
         "<h2>Раздачи (%d)</h2>%s<div class=wrap><table>%s%s</table></div>" % (len(rows), form, thead, trs),
         room=room,
@@ -715,13 +732,13 @@ def hand_view(hid, back_url="/hands"):
     r = get_hand_by_id(hid)
     if not r:
         return render_page("<p>Раздача не найдена.</p>")
-    header = "<h2>%s · %s · %s · %s <span class=%s>%+.1f bb</span></h2>" % (
+    header = "<h2>%s · %s · %s · %s <span class=%s>$%+.2f</span></h2>" % (
         html.escape(r["ts"]),
         html.escape(stake_label(r["sb"] or 0.0, r["bb"] or 0.0)),
         html.escape(r["pos"]),
         fmt_cards(r["cards"]),
         cls(r["net"]),
-        (r["net"] / r["bb"]) if r["bb"] else 0.0,
+        r["net"] or 0.0,
     )
     return render_page(
         header + render_replayer_html(r, back_url=back_url or "/hands"),
