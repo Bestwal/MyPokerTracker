@@ -11,7 +11,15 @@ def calculate_stats(rows):
     net_sum = s("net")
     profit_ev = net_sum + sum(r["ev_net"] - r["net"] for r in ev_rows)
     ev_bb100 = sum(((r["ev_net"] if r["ev_net"] is not None else r["net"]) / r["bb"]) for r in rows if r["bb"]) / n * 100
+    frequency_counts = {
+        "vpip": (s("vpip"), n), "pfr": (s("pfr"), n),
+        "tb": (s("tb"), s("tbo")), "f3": (s("f3"), s("f3o")),
+        "wtsd": (sd, flop), "wwsf": (won_flop, flop), "wsd": (won_sd, sd),
+    }
+    for key in ("cbf_ip", "cbf_oop", "cbt_ip", "cbt_oop"):
+        frequency_counts[key] = (s(key), s(key + "_o"))
     return dict(
+        frequency_counts=frequency_counts,
         n=n,
         net=net_sum,
         profit_ev=profit_ev,

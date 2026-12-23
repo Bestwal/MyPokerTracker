@@ -21,6 +21,10 @@ def _format_duration(minutes):
         return "%d ч %02d мин" % (h, m)
     return "%d мин" % m
 
+def hands_per_hour(count, duration_seconds):
+    return round(count * 3600 / duration_seconds) if duration_seconds > 0 else None
+
+
 def build_sessions(rows, gap_minutes=15):
     if not rows:
         return []
@@ -55,8 +59,8 @@ def build_sessions(rows, gap_minutes=15):
         end_ts = chunk[-1]["ts"] or ""
         dt_start = _parse_ts(start_ts)
         dt_end = _parse_ts(end_ts)
-        dur_min = int(round((dt_end - dt_start).total_seconds() / 60)) if (dt_start and dt_end) else 0
-        hands_per_hour = int(round(st["n"] / (dur_min / 60.0))) if dur_min >= 5 else st["n"]
+        duration_seconds = (dt_end - dt_start).total_seconds() if dt_start and dt_end else 0
+        dur_min = round(duration_seconds / 60)
 
         stake_pairs = {(r["bb"] or 0.0, r["sb"] or 0.0, is_rush_hand(r["tbl"], r["id"])) for r in chunk if r["bb"]}
         stakes_list = [
@@ -68,9 +72,9 @@ def build_sessions(rows, gap_minutes=15):
             "num": idx,
             "start_ts": start_ts,
             "end_ts": end_ts,
-            "duration_min": dur_min,
+            "duration_seconds": duration_seconds,
             "duration_str": _format_duration(dur_min),
-            "hands_per_hour": hands_per_hour,
+            "hands_per_hour": hands_per_hour(st["n"], duration_seconds),
             "stakes": ", ".join(stakes_list) if stakes_list else "—",
             "stats": st,
         })

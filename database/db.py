@@ -9,6 +9,9 @@ from core.allin_ev import ALLIN_RE
 from core.poker_math import money
 from rooms.ggpoker import extract_hand_id, extract_opp_cards, extract_total_rake, parse_ggpoker_hand
 
+SCHEMA_VERSION = 1
+DERIVED_VERSION = 1
+
 POT_RE = re.compile(r"Total pot \$([\d.,]+)")
 HERO_RET_RE = re.compile(r"Uncalled bet \(\$([\d.,]+)\) returned to Hero")
 HERO_ACT_RE = re.compile(
@@ -56,8 +59,14 @@ def _calc_hero_rake_from_raw(raw):
 def connect_db():
     c = sqlite3.connect(DB_PATH, timeout=30.0)
     c.row_factory = sqlite3.Row
+    if c.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION:
+        return c
     c.execute("PRAGMA journal_mode=WAL")
     c.execute("PRAGMA synchronous=NORMAL")
+    c.execute("BEGIN IMMEDIATE")
+    if c.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION:
+        c.commit()
+        return c
     c.execute(
         "CREATE TABLE IF NOT EXISTS hands(id TEXT PRIMARY KEY, room TEXT DEFAULT 'GGPoker', hero TEXT DEFAULT 'Hero',"
         " ts TEXT, tbl TEXT, sb REAL, bb REAL, pos TEXT,"
@@ -74,6 +83,8 @@ def connect_db():
         "pot": "REAL",
         "opp_cards": "TEXT",
         "rake_v2": "INT DEFAULT 0",
+        "derived_version": "INT NOT NULL DEFAULT 0",
+        "allin_marked": "INT NOT NULL DEFAULT 0",
         "cbf_ip": "INT DEFAULT 0",
         "cbf_ip_o": "INT DEFAULT 0",
         "cbf_oop": "INT DEFAULT 0",
@@ -99,22 +110,21 @@ def connect_db():
             m = POT_RE.search(row["raw"] or "")
             pot_updates.append((round(money(m.group(1)), 2) if m else 0.0, row["id"]))
         c.executemany("UPDATE hands SET pot=? WHERE id=?", pot_updates)
-        c.commit()
 
     need_rake = c.execute("SELECT id, raw FROM hands WHERE rake_v2 IS NULL OR rake_v2 = 0").fetchall()
     if need_rake:
         rake_updates = [(_calc_hero_rake_from_raw(row["raw"] or ""), row["id"]) for row in need_rake]
         c.executemany("UPDATE hands SET rake=?, rake_v2=1 WHERE id=?", rake_updates)
-        c.commit()
 
     missing_opp = c.execute("SELECT id, raw FROM hands WHERE opp_cards IS NULL").fetchall()
     if missing_opp:
         opp_updates = [(extract_opp_cards(row["raw"] or ""), row["id"]) for row in missing_opp]
         c.executemany("UPDATE hands SET opp_cards=? WHERE id=?", opp_updates)
-        c.commit()
 
     c.execute("CREATE INDEX IF NOT EXISTS idx_hands_ts ON hands(ts)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_hands_profile ON hands(room, hero, ts)")
+    c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    c.commit()
     return c
 
 def get_profiles(conn):
@@ -132,13 +142,13 @@ def get_profiles(conn):
         heroes = ["Hero"]
     return rooms, heroes
 
-def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", date_to="", ts_from="", ts_to=""):
+def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", date_to="", ts_from="", ts_to="", sort_by="ts"):
     if period not in dict(PERIODS) and period != "custom":
         period = "24h"
     order = "DESC" if desc else "ASC"
     cols = (
         "id, room, hero, ts, tbl, sb, bb, pos, cards, opp_cards, net, pot, vpip, pfr, tb, tbo, f3, f3o, flop, sd, won, rake, "
-        "cbf_ip, cbf_ip_o, cbf_oop, cbf_oop_o, cbt_ip, cbt_ip_o, cbt_oop, cbt_oop_o, ev_net"
+        "cbf_ip, cbf_ip_o, cbf_oop, cbf_oop_o, cbt_ip, cbt_ip_o, cbt_oop, cbt_oop_o, ev_net, derived_version, allin_marked"
     )
     where, params = [], []
     if room and room != "ALL":
@@ -162,7 +172,7 @@ def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", d
         if date_to:
             where.append("ts <= ?")
             params.append(date_to.replace("-", "/") + " 23:59:59")
-    elif period != "all":
+    elif period not in ("all", "custom"):
         now = datetime.now()
         if period == "24h":
             start = now - timedelta(hours=24)
@@ -173,62 +183,85 @@ def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", d
         where.append("ts >= ?")
         params.append(start.strftime("%Y/%m/%d %H:%M:%S"))
 
-    sql = f"SELECT {cols} FROM hands" + (" WHERE " + " AND ".join(where) if where else "") + f" ORDER BY ts {order}"
+    sort_column = {"pot": "COALESCE(pot, 0)", "net": "COALESCE(net, 0)", "ev": "ev_net"}.get(sort_by)
+    ordering = [f"ts {order}", f"id {order}"]
+    if sort_column:
+        ordering.insert(0, f"{sort_column} {order}")
+    if sort_by == "ev":
+        ordering.insert(0, "ev_net IS NULL")
+    sql = f"SELECT {cols} FROM hands" + (" WHERE " + " AND ".join(where) if where else "")
+    sql += " ORDER BY " + ", ".join(ordering)
     return conn.execute(sql, params).fetchall()
 
 def get_hand_by_id(hid):
     with closing(connect_db()) as conn:
         return conn.execute("SELECT * FROM hands WHERE id=?", (hid,)).fetchone()
 
-def recalculate_ev_only():
+def recalculate_derived(progress=None):
+    columns = ("vpip", "pfr", "tb", "tbo", "f3", "f3o", "flop", "sd", "won", "net", "rake",
+               "cbf_ip", "cbf_ip_o", "cbf_oop", "cbf_oop_o",
+               "cbt_ip", "cbt_ip_o", "cbt_oop", "cbt_oop_o", "ev_net")
     with closing(connect_db()) as c:
-        c.execute("UPDATE hands SET ev_net=NULL")
-        candidates = c.execute("SELECT id, raw FROM hands WHERE raw IS NOT NULL").fetchall()
+        candidates = c.execute("SELECT id, raw FROM hands WHERE derived_version < ?", (DERIVED_VERSION,)).fetchall()
         updates = []
-        allin_count = 0
-        for row in candidates:
-            raw = row["raw"] or ""
-            if not ALLIN_RE.search(raw):
-                continue
-            allin_count += 1
-            parsed = parse_ggpoker_hand(raw, calculate_ev=True)
-            value = parsed["ev_net"] if parsed else None
-            updates.append((value, row["id"]))
-        if updates:
-            c.executemany("UPDATE hands SET ev_net=? WHERE id=?", updates)
+        unavailable = 0
+        for index, row in enumerate(candidates, 1):
+            try:
+                parsed = parse_ggpoker_hand(row["raw"] or "", calculate_ev=True)
+            except ValueError:
+                parsed = None
+            if parsed:
+                updates.append(tuple(parsed[key] for key in columns) + (bool(ALLIN_RE.search(row["raw"])), DERIVED_VERSION, row["id"]))
+            else:
+                unavailable += 1
+            if progress and index % 100 == 0:
+                progress(f"Пересчёт раздач: {index:,}/{len(candidates):,}")
+        assignments = ", ".join(f"{key}=?" for key in columns)
+        c.executemany(f"UPDATE hands SET {assignments}, allin_marked=?, derived_version=? WHERE id=?", updates)
         c.commit()
-        return allin_count, sum(1 for value, _ in updates if value is not None)
+        return len(updates), unavailable
 
-def import_path(path):
+
+def import_path(path, progress=None):
     path = os.path.abspath(os.path.expanduser(path.strip().strip('"')))
     files = [path] if os.path.isfile(path) else glob.glob(os.path.join(path, "**", "*.txt"), recursive=True)
     with closing(connect_db()) as c:
         existing_ids = {r[0] for r in c.execute("SELECT id FROM hands").fetchall()}
-        seen, new = 0, 0
+        seen = new = duplicates = rejected = unreadable = 0
         batch = []
-        cols = HAND_KEYS + ["opp_cards", "rake_v2"]
+        cols = HAND_KEYS + ["opp_cards", "rake_v2", "derived_version", "allin_marked"]
         sql = "INSERT OR IGNORE INTO hands (" + ",".join(cols) + ") VALUES (%s)" % ",".join("?" * len(cols))
 
-        for f in files:
-            with open(f, encoding="utf-8", errors="ignore") as fp:
-                txt = fp.read()
+        for index, f in enumerate(files, 1):
+            if progress:
+                progress(f"Импорт файлов: {index:,}/{len(files):,}")
+            try:
+                with open(f, encoding="utf-8-sig") as fp:
+                    txt = fp.read()
+            except (OSError, UnicodeError):
+                unreadable += 1
+                continue
             for part in re.split(r"(?m)^(?=Poker Hand #)", txt):
                 if not part.strip().startswith("Poker Hand #"):
                     continue
                 seen += 1
                 hid = extract_hand_id(part)
                 if hid and hid in existing_ids:
+                    duplicates += 1
                     continue
-                h = parse_ggpoker_hand(part, calculate_ev=True)
-                if h:
-                    existing_ids.add(h["id"])
-                    batch.append([h[k] for k in HAND_KEYS] + [h.get("opp_cards", ""), 1])
-                    if len(batch) >= 500:
-                        c.executemany(sql, batch)
-                        new += len(batch)
-                        batch.clear()
+                try:
+                    h = parse_ggpoker_hand(part, calculate_ev=True)
+                except ValueError:
+                    h = None
+                if not h:
+                    rejected += 1
+                    continue
+                existing_ids.add(h["id"])
+                batch.append([h[k] for k in HAND_KEYS] + [h.get("opp_cards", ""), 1, DERIVED_VERSION, bool(ALLIN_RE.search(h["raw"]))])
+                if len(batch) >= 500:
+                    new += c.executemany(sql, batch).rowcount
+                    batch.clear()
         if batch:
-            c.executemany(sql, batch)
-            new += len(batch)
+            new += c.executemany(sql, batch).rowcount
         c.commit()
-        return len(files), seen, new
+        return len(files), seen, new, duplicates, rejected, unreadable
