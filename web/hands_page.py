@@ -149,11 +149,21 @@ function rpPreset(id, type, cls){
     'bway': ['AA','KK','QQ','JJ','TT','AKs','AQs','AJs','ATs','KQs','KJs','KTs','QJs','QTs','JTs','AKo','AQo','AJo','ATo','KQo','KJo','KTo','QJo','QTo','JTo'],
     'sc': ['JTs','T9s','98s','87s','76s','65s','54s']
   };
-  const target = new Set(sets[type] || []);
-  document.querySelectorAll('#rp-pop-'+id+' .rp-cell').forEach(el => {
-    if(target.has(el.dataset.c)) el.classList.add(cls);
-    else el.classList.remove(cls);
+    const target = new Set(sets[type] || []);
+  const cells = document.querySelectorAll('#rp-pop-'+id+' .rp-cell');
+
+  // Повторное нажатие снимает группу, первое/частичное нажатие добавляет её.
+  const allSelected = target.size > 0 && Array.from(target).every(combo => {
+    const cell = document.querySelector('#rp-pop-'+id+' .rp-cell[data-c="'+combo+'"]');
+    return cell && cell.classList.contains(cls);
   });
+
+  cells.forEach(el => {
+    if (target.has(el.dataset.c)) {
+      el.classList.toggle(cls, !allSelected);
+    }
+  });
+
   rpSync(id);
 }
 </script>"""
