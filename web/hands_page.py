@@ -143,6 +143,13 @@ function rpToggle(id, combo, cls){
   if(el){ el.classList.toggle(cls); rpSync(id); }
 }
 function rpPreset(id, type, cls){
+  const cells = document.querySelectorAll('#rp-pop-'+id+' .rp-cell');
+  if (type === 'clear') {
+    cells.forEach(el => el.classList.remove(cls));
+    rpSync(id);
+    return;
+  }
+
   const sets = {
     'qq+': ['AA','KK','QQ'],
     'tt+': ['AA','KK','QQ','JJ','TT'],
@@ -151,7 +158,6 @@ function rpPreset(id, type, cls){
     'sc': ['JTs','T9s','98s','87s','76s','65s','54s']
   };
   const target = new Set(sets[type] || []);
-  const cells = document.querySelectorAll('#rp-pop-'+id+' .rp-cell');
 
   const allSelected = target.size > 0 && Array.from(target).every(combo => {
     const cell = document.querySelector('#rp-pop-'+id+' .rp-cell[data-c="'+combo+'"]');
@@ -399,7 +405,6 @@ def hands_view(q, current_id=None):
 
 def _nav_link(url, label):
     return "<a class='btn-link' href='%s'>%s</a>" % (html.escape(url, quote=True), label)
-
 
 def hand_view(hid, back_url="/hands"):
     back_filters = parse_qs(back_url.partition("?")[2]) if back_url.startswith("/hands?") else {}
