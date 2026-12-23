@@ -151,26 +151,6 @@ button.theme-btn:hover,
   background: var(--felt-soft);
 }
 
-
-.theme-btn {
-  background: var(--card);
-  color: var(--fg);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 6px 12px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  box-shadow: var(--shadow);
-}
-
-.theme-btn:hover {
-  border-color: var(--felt);
-}
-
 h2 {
   font-size: 15px;
   font-weight: 700;
@@ -579,13 +559,45 @@ pre { background: var(--card); border: 1px solid var(--line); border-radius: 8px
 .c-sep { margin: 0 4px; color: var(--mut); font-weight: 600; }
 
 .rp-wrap { position: relative; display: inline-block; }
-.rp-btn { background: var(--card); color: var(--fg); border: 1px solid var(--line); font-weight: 500; display: inline-flex; align-items: center; gap: 6px; }
-.rp-btn.has-val { border-color: var(--felt); background: var(--felt-soft); font-weight: 600; }
+button.rp-btn,
+[data-theme="dark"] button.rp-btn {
+  background: var(--card);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+button.rp-btn:hover,
+[data-theme="dark"] button.rp-btn:hover {
+  border-color: var(--felt);
+  background: var(--felt-soft);
+}
+button.rp-btn.has-val,
+[data-theme="dark"] button.rp-btn.has-val {
+  border-color: var(--felt);
+  background: var(--felt-soft);
+  color: var(--fg);
+  font-weight: 600;
+}
 .rp-pop { display: none; position: absolute; top: calc(100% + 6px); left: 0; z-index: 50; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.28); width: 430px; max-width: 94vw; }
 .rp-pop.open { display: block; }
 .rp-presets { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
-.rp-presets button { padding: 0 8px; height: 26px; font-size: 11px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); font-weight: 500; }
-.rp-presets button:hover { border-color: var(--felt); }
+.rp-presets button,
+[data-theme="dark"] .rp-presets button {
+  padding: 0 8px;
+  height: 26px;
+  font-size: 11px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  font-weight: 500;
+}
+.rp-presets button:hover,
+[data-theme="dark"] .rp-presets button:hover {
+  border-color: var(--felt);
+}
 .rp-grid { display: grid; grid-template-columns: repeat(13, 1fr); gap: 2px; user-select: none; }
 .rp-cell { text-align: center; font-size: 11px; font-weight: 600; padding: 5px 0; border-radius: 3px; cursor: pointer; background: var(--bg); color: var(--fg); border: 1px solid transparent; }
 .rp-cell.pair { border-color: rgba(127,127,127,.4); }

@@ -150,10 +150,9 @@ function rpPreset(id, type, cls){
     'bway': ['AA','KK','QQ','JJ','TT','AKs','AQs','AJs','ATs','KQs','KJs','KTs','QJs','QTs','JTs','AKo','AQo','AJo','ATo','KQo','KJo','KTo','QJo','QTo','JTo'],
     'sc': ['JTs','T9s','98s','87s','76s','65s','54s']
   };
-    const target = new Set(sets[type] || []);
+  const target = new Set(sets[type] || []);
   const cells = document.querySelectorAll('#rp-pop-'+id+' .rp-cell');
 
-  // Повторное нажатие снимает группу, первое/частичное нажатие добавляет её.
   const allSelected = target.size > 0 && Array.from(target).every(combo => {
     const cell = document.querySelector('#rp-pop-'+id+' .rp-cell[data-c="'+combo+'"]');
     return cell && cell.classList.contains(cls);
@@ -366,7 +365,7 @@ def hands_view(q, current_id=None):
         "<tr class='hand-row' onclick=\"window.location='%s'\">"
         "<td><a href='%s'>%s</a></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td>"
         "<td>$%.2f <span class='mut'>(%.1f bb)</span></td>"
-        "<td class=%s>$%+.2f</td><td>%s</td></tr>"
+        "<td class=%s>$%+.2f</td><td class=%s>%s</td></tr>"
         % (
             html.escape(hand_href(index), quote=True),
             html.escape(hand_href(index), quote=True),
@@ -379,6 +378,7 @@ def hands_view(q, current_id=None):
             ((r["pot"] or 0.0) / r["bb"]) if r["bb"] else 0.0,
             cls(r["net"]),
             r["net"] or 0.0,
+            cls(r["ev_net"]) if r["ev_net"] is not None else "mut",
             ("$%+.2f" % r["ev_net"]) if r["ev_net"] is not None else "—",
         )
         for index, r in enumerate(rows[start:stop], start)
@@ -394,6 +394,7 @@ def hands_view(q, current_id=None):
         % (len(rows), summary_badge, form, thead, trs, pager, RANGE_PICKER_JS),
         room=room,
         hero=hero,
+        active_tab="hands",
     )
 
 def _nav_link(url, label):
@@ -405,7 +406,7 @@ def hand_view(hid, back_url="/hands"):
     back_url = build_url("/hands", **{key: values[0] for key, values in back_filters.items()})
     r = get_hand_by_id(hid)
     if not r:
-        return render_page("<p>Раздача не найдена.</p>")
+        return render_page("<p>Раздача не найдена.</p>", active_tab="hands")
     header = "<h2>%s · %s · %s · %s <span class=%s>$%+.2f</span></h2>" % (
         html.escape(r["ts"]),
         html.escape(stake_label(r["sb"] or 0.0, r["bb"] or 0.0, r["tbl"], r["id"])),
@@ -419,4 +420,5 @@ def hand_view(hid, back_url="/hands"):
         header + nav + render_replayer_html(r, back_url=back_url or "/hands"),
         room=r["room"] or "",
         hero=r["hero"] or "",
+        active_tab="hands",
     )
