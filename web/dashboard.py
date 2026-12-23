@@ -105,17 +105,8 @@ def dashboard_view(msg, unit="$", period="24h", room="", hero="", stake="", matr
         % (position_head, position_rows)
     )
     pending = sum(r["derived_version"] < DERIVED_VERSION for r in filtered_rows)
-    current = [r for r in filtered_rows if r["derived_version"] >= DERIVED_VERSION]
-    marked = sum(r["allin_marked"] for r in current)
-    calculated = sum(r["ev_net"] is not None for r in current)
-    coverage = (
-        f"All-in EV рассчитан для {calculated:,} из {marked:,} обработанных раздач с отметкой all-in. "
-        "При отсутствии расчёта график использует фактический результат. "
-        "Причины включают фолд Hero, неизвестные карты и отсутствие спорного банка с выставлением."
-    )
     if pending:
-        coverage += f" Раздач со старой версией расчёта: {pending:,}. Обновите расчёты архива."
-    out.append("<p class='mut'>%s</p>" % html.escape(coverage))
+        out.append(f"<p class='mut'>Раздач со старой версией расчёта: {pending:,}. Обновите расчёты архива.</p>")
 
     p_href = build_url(
         "/", room=room, hero=hero, period=period, unit=unit, stake=stake,

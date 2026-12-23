@@ -7,8 +7,8 @@ from web.layout import build_url, cls
 def stat_row(label_html, s, row_cls=""):
     tr_attr = (" class='%s'" % row_cls) if row_cls else ""
     def frequency(key):
-        hits, opportunities = s["frequency_counts"][key]
-        return "%.1f%% (%d/%d)" % (s[key], hits, opportunities) if opportunities else "—"
+        _, opportunities = s["frequency_counts"][key]
+        return "%.1f%%" % s[key] if opportunities else "—"
 
     cells = [
         label_html,
