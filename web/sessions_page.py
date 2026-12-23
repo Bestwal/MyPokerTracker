@@ -1,6 +1,6 @@
 from contextlib import closing
 import html
-from analytics.sessions import _format_duration, build_sessions
+from analytics.sessions import _format_duration, build_sessions, hands_per_hour
 from analytics.stats import calculate_stats
 from config import PERIODS
 from core.poker_math import stake_label
@@ -64,7 +64,7 @@ def sessions_view(q):
             "<td>%s</td>"
             "<td>%s</td>"
             "<td>%d</td>"
-            "<td>%d</td>"
+            "<td>%s</td>"
             "<td class='%s'>$%+.2f</td>"
             "<td class='%s'>%+.1f</td>"
             "<td class='%s'>$%+.2f</td>"
@@ -85,7 +85,7 @@ def sessions_view(q):
                 html.escape(s["duration_str"]),
                 html.escape(s["stakes"]),
                 st["n"],
-                s["hands_per_hour"],
+                s["hands_per_hour"] if s["hands_per_hour"] is not None else "?",
                 cls(st["net"]), st["net"],
                 cls(st["bb100"]), st["bb100"],
                 cls(st["profit_ev"]), st["profit_ev"],
@@ -101,8 +101,10 @@ def sessions_view(q):
         )
 
     tot_st = calculate_stats(rows)
-    tot_dur = sum(s["duration_min"] for s in sessions)
-    tot_hph = int(round(tot_st["n"] / (tot_dur / 60.0))) if tot_dur >= 5 else tot_st["n"]
+    tot_seconds = sum(s["duration_seconds"] for s in sessions)
+    tot_dur = round(tot_seconds / 60)
+    timed_hands = sum(s["stats"]["n"] for s in sessions if s["duration_seconds"] > 0)
+    tot_hph = hands_per_hour(timed_hands, tot_seconds)
     stake_pairs = {(r["bb"] or 0.0, r["sb"] or 0.0) for r in rows if r["bb"]}
     tot_stakes = ", ".join(
         stake_label(sb_v, bb_v).replace(" NL Holdem", "")
@@ -116,7 +118,7 @@ def sessions_view(q):
         "<td>%s</td>"
         "<td>%s</td>"
         "<td>%d</td>"
-        "<td>%d</td>"
+        "<td>%s</td>"
         "<td class='%s'>$%+.2f</td>"
         "<td class='%s'>%+.1f</td>"
         "<td class='%s'>$%+.2f</td>"
@@ -134,7 +136,7 @@ def sessions_view(q):
             html.escape(_format_duration(tot_dur)),
             html.escape(tot_stakes),
             tot_st["n"],
-            tot_hph,
+            tot_hph if tot_hph is not None else "?",
             cls(tot_st["net"]), tot_st["net"],
             cls(tot_st["bb100"]), tot_st["bb100"],
             cls(tot_st["profit_ev"]), tot_st["profit_ev"],

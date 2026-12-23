@@ -1,9 +1,10 @@
 from collections import defaultdict
 from contextlib import closing
 import html
+from config import ORDER
 from analytics.stats import calculate_stats
 from core.poker_math import is_rush_hand, stake_label
-from database.db import connect_db, get_profiles, query_rows
+from database.db import DERIVED_VERSION, connect_db, get_profiles, query_rows
 from web.components import graph_html, hand_matrix_html, stat_row
 from web.layout import build_url, cls, render_page, top_controls
 
@@ -21,21 +22,25 @@ def dashboard_view(msg, unit="$", period="24h", room="", hero="", stake="", matr
     out = [
         "<div class=msg>%s</div>" % html.escape(msg) if msg else "",
         controls,
-        "<form method=post action=/import>"
+        "<form class='import-bar' method=post action=/import>"    
         "<input type=hidden name=room value='%s'>"
         "<input type=hidden name=hero value='%s'>"
         "<input type=hidden name=period value='%s'>"
         "<input type=hidden name=date_from value='%s'>"
         "<input type=hidden name=date_to value='%s'>"
+        "<input type=hidden name=unit value='%s'>"
+        "<input type=hidden name=stake value='%s'>"
+        "<input type=hidden name=matrix value='%s'>"
         "<input type=text name=path placeholder='Папка или файл с историями раздач' value='hands'>"
         "<button name=action value=import>Импортировать новые</button>"
-        "<button class=sec name=action value=recalc_ev>Пересчитать EV</button>"
+        "<button class=sec name=action value=recalc_ev>Обновить расчёты архива</button>"
         "</form>" % (
             html.escape(room, quote=True),
             html.escape(hero, quote=True),
             html.escape(period, quote=True),
             html.escape(date_from, quote=True),
             html.escape(date_to, quote=True),
+            html.escape(unit, quote=True), html.escape(stake, quote=True), html.escape(matrix, quote=True),
         ),
     ]
 
@@ -87,6 +92,21 @@ def dashboard_view(msg, unit="$", period="24h", room="", hero="", stake="", matr
     stake_rows_html.append(stat_row(total_label, total, "total-row"))
 
     out.append("<h2>Статистика по лимитам</h2><div class=wrap><table>%s%s</table></div>" % (head, "".join(stake_rows_html)))
+
+    by_position = defaultdict(list)
+    for row in filtered_rows:
+        by_position[row["pos"] or "—"].append(row)
+    positions = [pos for pos in ORDER if pos in by_position]
+    positions.extend(sorted(set(by_position) - set(positions)))
+    position_rows = "".join(stat_row(html.escape(pos), calculate_stats(by_position[pos])) for pos in positions)
+    position_head = head.replace("<th>Лимит</th>", "<th>Позиция</th>", 1)
+    out.append(
+        "<details><summary>Статистика по позициям</summary><div class=wrap><table>%s%s</table></div></details>"
+        % (position_head, position_rows)
+    )
+    pending = sum(r["derived_version"] < DERIVED_VERSION for r in filtered_rows)
+    if pending:
+        out.append(f"<p class='mut'>Раздач со старой версией расчёта: {pending:,}. Обновите расчёты архива.</p>")
 
     p_href = build_url(
         "/", room=room, hero=hero, period=period, unit=unit, stake=stake,
@@ -141,4 +161,5 @@ def dashboard_view(msg, unit="$", period="24h", room="", hero="", stake="", matr
             f_stat["nsd_bb1000"],
         )
     )
-    return render_page("".join(out), room=room, hero=hero)
+    return render_page("".join(out), room=room, hero=hero, active_tab="stats")
+
