@@ -3,8 +3,11 @@ REPLAYER_TEMPLATE = """
 .rp-top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin:8px 0 12px}
 .rp-table-wrap{position:relative;width:100%;max-width:860px;height:480px;margin:10px auto;background:radial-gradient(ellipse at center,#246b47 0%,#184930 70%,#103321 100%);border:10px solid #3a2b1d;border-radius:210px;box-shadow:inset 0 0 35px rgba(0,0,0,.55),0 8px 20px rgba(0,0,0,.25);user-select:none}
 .rp-center{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);text-align:center;display:flex;flex-direction:column;align-items:center;gap:7px;z-index:2}
-.rp-pot{background:rgba(0,0,0,.65);color:#f7d560;padding:4px 14px;border-radius:14px;font-weight:700;font-size:14px;border:1px solid rgba(255,255,255,.18);white-space:nowrap}
-.rp-pot-sub{display:block;font-size:12px;color:#ffe89e;font-weight:600;margin-top:1px}
+
+/* Банк в центре стола — благородный золотой */
+.rp-pot{background:rgba(12,20,16,.82);color:#f7d560;padding:5px 15px;border-radius:14px;font-weight:700;font-size:14px;border:1px solid rgba(247,213,96,.42);box-shadow:0 2px 8px rgba(0,0,0,.45);white-space:nowrap}
+.rp-pot-sub{display:block;font-size:12px;color:#fde68a;font-weight:600;margin-top:2px}
+
 .rp-boards{display:flex;flex-direction:column;gap:5px;align-items:center;justify-content:center}
 .rp-board-row{display:flex;gap:5px;align-items:center;justify-content:center}
 .rp-board-tag{font-size:10px;font-weight:700;color:#d8f3e5;background:rgba(0,0,0,.45);padding:2px 5px;border-radius:4px;margin-right:2px}
@@ -25,10 +28,12 @@ REPLAYER_TEMPLATE = """
 .rp-boards.rit .rp-card-big.ten{font-size:17px}
 
 .rp-card.shared{opacity:.62}
-.rp-card.back{background:repeating-linear-gradient(45deg,#244b8a,#244b8a 5px,#1a3869 5px,#1a3869 10px);border:2px solid rgba(255,255,255,.85)}
+
+/* Классическая красная рубашка закрытых карт */
+.rp-card.back{background:repeating-linear-gradient(45deg,#991b1b,#991b1b 5px,#7f1d1d 5px,#7f1d1d 10px);border:2px solid rgba(255,255,255,.85)}
 
 .rp-seat{position:absolute;width:154px;transform:translate(-50%,-50%);text-align:center;z-index:3;transition:opacity .2s}
-.rp-seat.folded{opacity:.45}
+.rp-seat.folded{opacity:.48}
 
 .rp-cards{display:flex;justify-content:center;gap:4px;margin-bottom:3px;position:relative;z-index:1}
 .rp-cards .rp-card{width:40px;height:54px}
@@ -36,20 +41,21 @@ REPLAYER_TEMPLATE = """
 .rp-cards .rp-card-big.ten{font-size:18px;right:3px}
 
 .rp-box{background:rgba(18,24,21,.93);color:#f1f3f2;border:1.5px solid #495750;border-radius:8px;padding:5px 7px;position:relative;z-index:2;box-shadow:0 3px 8px rgba(0,0,0,.45)}
-.rp-seat.actor .rp-box{border-color:#f2c94c;box-shadow:0 0 12px rgba(242,201,76,.65)}
+.rp-seat.actor .rp-box{border-color:#7dd3fc;box-shadow:0 0 12px rgba(125,211,252,.5)}
 .rp-seat.hero .rp-box{border-color:#5fbf8c}
 
 .rp-name{font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rp-pos-tag{color:#9ca8a1;font-weight:600;margin-right:3px}
+.rp-pos-tag{color:#cbd5e1;font-weight:400;margin-right:4px}
 .rp-nick{color:#7dd3fc}
 .rp-seat.hero .rp-nick{color:#6ee7b7}
 
-.rp-stack{font-size:13px;font-weight:700;color:#e2e8f0;margin-top:1px}
-.rp-act{font-size:11px;color:#ffd43b;min-height:15px;margin-top:1px}
+.rp-stack{font-size:13px;font-weight:700;color:#ffffff;margin-top:1px}
+.rp-act{font-size:11px;color:#fdba74;font-weight:600;min-height:15px;margin-top:1px}
 
 .rp-btn{position:absolute;width:24px;height:24px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#ef4444,#b91c1c);color:#ffffff;font-weight:900;font-size:11.5px;display:flex;align-items:center;justify-content:center;border:2px solid #ffffff;box-shadow:0 0 0 1.5px #7f1d1d,0 3px 6px rgba(0,0,0,.6);z-index:4;transform:translate(-50%,-50%)}
 
-.rp-bet{position:absolute;background:rgba(14,22,18,.82);color:#fde047;font-size:12px;font-weight:700;padding:2px 9px;border-radius:10px;white-space:nowrap;transform:translate(-50%,-50%);z-index:3;border:1px solid rgba(253,224,71,.38);box-shadow:0 2px 5px rgba(0,0,0,.45)}
+/* Ставки игроков — светло-голубые капсулы, контрастируют с золотым банком и красными рубашками */
+.rp-bet{position:absolute;background:rgba(12,20,16,.85);color:#bae6fd;font-size:12px;font-weight:700;padding:2px 9px;border-radius:10px;white-space:nowrap;transform:translate(-50%,-50%);z-index:3;border:1px solid rgba(125,211,252,.42);box-shadow:0 2px 5px rgba(0,0,0,.45)}
 
 .rp-eq{position:absolute;top:-10px;right:-8px;background:#e0ad18;color:#111;font-weight:800;font-size:11px;padding:1px 5px;border-radius:6px;z-index:5;box-shadow:0 1px 4px rgba(0,0,0,.5)}
 .rp-controls{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:8px;margin:14px 0}
