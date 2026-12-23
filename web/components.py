@@ -1,5 +1,6 @@
 from collections import defaultdict
 import html
+import math
 from config import HAND_RANKS
 from core.poker_math import normalize_combo
 from web.layout import build_url, cls
@@ -124,32 +125,64 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
         series.append((ev_values, "--ev", "All-in EV"))
 
     allv = [v for sr, _, _ in series for v in sr[::step]]
-    lo, hi = min(0.0, min(allv)), max(0.0, max(allv))
-    span = (hi - lo) or 1.0
+    raw_lo, raw_hi = min(0.0, min(allv)), max(0.0, max(allv))
+    raw_span = (raw_hi - raw_lo) or 1.0
+
+    rough_step = raw_span / 4.0
+    mag = 10 ** int(math.floor(math.log10(rough_step))) if rough_step > 0 else 1
+    norm = rough_step / mag
+    if norm <= 1.0:
+        nice_step = 1 * mag
+    elif norm <= 2.0:
+        nice_step = 2 * mag
+    elif norm <= 2.5:
+        nice_step = 2.5 * mag
+    elif norm <= 5.0:
+        nice_step = 5 * mag
+    else:
+        nice_step = 10 * mag
+
+    lo = math.floor(raw_lo / nice_step) * nice_step
+    hi = math.ceil(raw_hi / nice_step) * nice_step
+    if lo == hi:
+        hi = lo + nice_step
+    span = hi - lo
 
     left, right, top, bottom = 58, 742, 18, 188
     plot_w, plot_h = right - left, bottom - top
     y = lambda v: bottom - plot_h * (v - lo) / span
     x = lambda i: left + plot_w * i / max(1, len(rows) - 1)
 
+    def fmt_axis_val(val):
+        if abs(val) < 1e-9:
+            val = 0.0
+        num_str = ("%g" % round(val, 2)) if abs(val) < 10 and val % 1 != 0 else ("%d" % round(val))
+        return ("%s $" % num_str) if unit == "usd" else num_str
+
     zero_y = y(0)
-    ticks = [lo + span * i / 4 for i in range(5)]
+    ticks = []
+    cur_t = lo
+    while cur_t <= hi + nice_step * 0.01:
+        ticks.append(cur_t)
+        cur_t += nice_step
+
     grid = []
     for value in ticks:
+        if abs(value) < 1e-9:
+            continue
         yy = y(value)
         grid.append("<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='var(--line)'/>" % (left, right, yy, yy))
         if abs(yy - zero_y) >= 14:
-            label = ("$" if unit == "usd" else "") + ("%.2f" % value if unit == "usd" else "%.0f" % value)
             grid.append(
                 "<text x='%d' y='%.1f' text-anchor='end' fill='var(--mut)' font-size='11'>%s</text>"
-                % (right + 50, yy + 4, label)
+                % (right + 52, yy + 4, fmt_axis_val(value))
             )
 
-    zero_label = "$0.00" if unit == "usd" else "0"
+    zero_label = "0 $" if unit == "usd" else "0"
     zero_line = (
-        "<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='var(--fg)' stroke-width='1.5' stroke-dasharray='5 4' opacity='.8'/>"
-        "<text x='%d' y='%.1f' text-anchor='end' fill='var(--fg)' font-size='11' font-weight='700'>%s</text>"
-        % (left, right, zero_y, zero_y, right + 50, zero_y + 4, zero_label)
+        "<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='var(--mut)' stroke-width='1.2' stroke-dasharray='4 4' opacity='.85'/>"
+        "<text x='%d' y='%.1f' text-anchor='end' fill='var(--mut)' font-size='11'>%s</text>"
+        % (left, right, zero_y, zero_y, right + 52, zero_y + 4, zero_label)
     )
 
     lines = []

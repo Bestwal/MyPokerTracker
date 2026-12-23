@@ -42,7 +42,12 @@ def sessions_view(q):
     gap_bar = "<div class='matrix-bar'><span class='mut'>Пауза между сессиями:</span>%s</div>" % "".join(gap_links)
 
     if not sessions:
-        return render_page("<h2>Сессии (0)</h2>%s%s<p>За выбранный период сессий не найдено.</p>" % (controls, gap_bar), room=room, hero=hero)
+        return render_page(
+            "<h2>Сессии (0)</h2>%s%s<p>За выбранный период сессий не найдено.</p>" % (controls, gap_bar),
+            room=room,
+            hero=hero,
+            active_tab="sessions",
+        )
 
     thead = (
         "<thead><tr><th>#</th><th>Начало сессии</th><th>Длительность</th><th>Лимиты</th><th>Раздач</th>"
@@ -156,4 +161,5 @@ def sessions_view(q):
         % (len(sessions), controls, gap_bar, thead, "".join(trs), tfoot),
         room=room,
         hero=hero,
+        active_tab="sessions",
     )

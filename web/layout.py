@@ -69,7 +69,7 @@ main {
 .topbar-left {
   display: flex;
   align-items: center;
-  gap: 24px;
+  gap: 20px;
   flex-wrap: wrap;
 }
 
@@ -93,28 +93,64 @@ h1 {
 
 nav {
   display: flex;
-  gap: 4px;
+  gap: 8px;
   align-items: center;
 }
 
 nav a {
-  color: var(--mut);
-  text-decoration: none;
-  font-weight: 600;
-  padding: 6px 12px;
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 14px;
+  background: var(--card);
+  color: var(--fg);
+  border: 1px solid var(--line);
   border-radius: 6px;
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: var(--shadow);
   transition: all 0.15s ease;
 }
 
 nav a:hover {
-  color: var(--fg);
+  border-color: var(--felt);
   background: var(--felt-soft);
 }
 
 nav a.active {
-  color: var(--felt);
+  background: var(--felt);
+  color: #ffffff;
+  border-color: var(--felt);
+}
+
+[data-theme="dark"] nav a.active {
+  color: #0e1713;
+}
+
+button.theme-btn,
+[data-theme="dark"] button.theme-btn {
+  background: var(--card);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  height: 32px;
+  padding: 0 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-shadow: var(--shadow);
+}
+
+button.theme-btn:hover,
+[data-theme="dark"] button.theme-btn:hover {
+  border-color: var(--felt);
   background: var(--felt-soft);
 }
+
 
 .theme-btn {
   background: var(--card);
