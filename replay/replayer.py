@@ -322,46 +322,75 @@ def render_replayer_html(hand_row, back_url="/hands"):
     tpl = """
 <style>
 .rp-top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin:8px 0 12px}
-.rp-table-wrap{position:relative;width:100%;max-width:860px;height:460px;margin:10px auto;background:radial-gradient(ellipse at center,#246b47 0%,#184930 70%,#103321 100%);border:10px solid #3a2b1d;border-radius:210px;box-shadow:inset 0 0 35px rgba(0,0,0,.55),0 8px 20px rgba(0,0,0,.25);user-select:none}
-.rp-center{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);text-align:center;display:flex;flex-direction:column;align-items:center;gap:6px;z-index:2}
-.rp-pot{background:rgba(0,0,0,.62);color:#f7d560;padding:4px 14px;border-radius:14px;font-weight:700;font-size:14px;border:1px solid rgba(255,255,255,.18);white-space:nowrap}
+.rp-table-wrap{position:relative;width:100%;max-width:860px;height:480px;margin:10px auto;background:radial-gradient(ellipse at center,#246b47 0%,#184930 70%,#103321 100%);border:10px solid #3a2b1d;border-radius:210px;box-shadow:inset 0 0 35px rgba(0,0,0,.55),0 8px 20px rgba(0,0,0,.25);user-select:none}
+.rp-center{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);text-align:center;display:flex;flex-direction:column;align-items:center;gap:7px;z-index:2}
+.rp-pot{background:rgba(0,0,0,.65);color:#f7d560;padding:4px 14px;border-radius:14px;font-weight:700;font-size:14px;border:1px solid rgba(255,255,255,.18);white-space:nowrap}
 .rp-pot-sub{display:block;font-size:12px;color:#ffe89e;font-weight:600;margin-top:1px}
 .rp-boards{display:flex;flex-direction:column;gap:5px;align-items:center;justify-content:center}
 .rp-board-row{display:flex;gap:5px;align-items:center;justify-content:center}
 .rp-board-tag{font-size:10px;font-weight:700;color:#d8f3e5;background:rgba(0,0,0,.45);padding:2px 5px;border-radius:4px;margin-right:2px}
-.rp-card{width:38px;height:52px;background:#fff;border-radius:5px;display:flex;flex-direction:column;align-items:center;justify-content:center;font-weight:800;font-size:14px;box-shadow:0 2px 6px rgba(0,0,0,.45);line-height:1.05;border:1px solid #ccc}
-.rp-boards.rit .rp-card{width:33px;height:45px;font-size:13px}
+
+.rp-card{position:relative;width:44px;height:60px;border-radius:6px;color:#ffffff;font-weight:800;box-shadow:0 3px 7px rgba(0,0,0,.55);border:1.5px solid rgba(255,255,255,.65);overflow:hidden}
+.rp-card.suit-d{background:linear-gradient(160deg,#1c68c4 0%,#12468a 100%)}
+.rp-card.suit-s{background:linear-gradient(160deg,#2c3237 0%,#16191c 100%)}
+.rp-card.suit-h{background:linear-gradient(160deg,#b82525 0%,#7a1414 100%)}
+.rp-card.suit-c{background:linear-gradient(160deg,#209149 0%,#125c2d 100%)}
+.rp-card-tl{position:absolute;top:3px;left:4px;display:flex;flex-direction:column;align-items:center;line-height:1;font-size:11px;font-weight:800}
+.rp-card-tl .s{font-size:11px;margin-top:1px}
+.rp-card-big{position:absolute;bottom:4px;right:6px;font-size:24px;font-weight:800;line-height:1;letter-spacing:-0.8px}
+.rp-card-big.ten{font-size:20px;right:4px;letter-spacing:-1.2px}
+
+.rp-boards.rit .rp-card{width:38px;height:52px}
+.rp-boards.rit .rp-card-tl{font-size:10px}
+.rp-boards.rit .rp-card-big{font-size:20px}
+.rp-boards.rit .rp-card-big.ten{font-size:17px}
+
 .rp-card.shared{opacity:.62}
-.rp-card.back{background:repeating-linear-gradient(45deg,#244b8a,#244b8a 5px,#1a3869 5px,#1a3869 10px);border:2px solid #fff}
-.rp-card.red{color:#c92a2a}.rp-card.black{color:#1a1d20}
-.rp-seat{position:absolute;width:148px;transform:translate(-50%,-50%);text-align:center;z-index:3;transition:opacity .2s}
+.rp-card.back{background:repeating-linear-gradient(45deg,#244b8a,#244b8a 5px,#1a3869 5px,#1a3869 10px);border:2px solid rgba(255,255,255,.85)}
+
+.rp-seat{position:absolute;width:154px;transform:translate(-50%,-50%);text-align:center;z-index:3;transition:opacity .2s}
 .rp-seat.folded{opacity:.45}
-.rp-cards{display:flex;justify-content:center;gap:3px;margin-bottom:-6px;position:relative;z-index:1}
-.rp-cards .rp-card{width:34px;height:46px;font-size:13px}
-.rp-box{background:rgba(18,24,21,.92);color:#f1f3f2;border:1.5px solid #495750;border-radius:8px;padding:5px 7px;position:relative;z-index:2;box-shadow:0 3px 8px rgba(0,0,0,.4)}
+
+.rp-cards{display:flex;justify-content:center;gap:4px;margin-bottom:3px;position:relative;z-index:1}
+.rp-cards .rp-card{width:40px;height:54px}
+.rp-cards .rp-card-big{font-size:21px}
+.rp-cards .rp-card-big.ten{font-size:18px;right:3px}
+
+.rp-box{background:rgba(18,24,21,.93);color:#f1f3f2;border:1.5px solid #495750;border-radius:8px;padding:5px 7px;position:relative;z-index:2;box-shadow:0 3px 8px rgba(0,0,0,.45)}
 .rp-seat.actor .rp-box{border-color:#f2c94c;box-shadow:0 0 12px rgba(242,201,76,.65)}
 .rp-seat.hero .rp-box{border-color:#5fbf8c}
-.rp-name{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rp-stack{font-size:13px;font-weight:700;color:#9be7be}
+
+.rp-name{font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rp-pos-tag{color:#9ca8a1;font-weight:600;margin-right:3px}
+.rp-nick{color:#7dd3fc}
+.rp-seat.hero .rp-nick{color:#6ee7b7}
+
+.rp-stack{font-size:13px;font-weight:700;color:#e2e8f0;margin-top:1px}
 .rp-act{font-size:11px;color:#ffd43b;min-height:15px;margin-top:1px}
-.rp-btn{position:absolute;width:22px;height:22px;border-radius:50%;background:#f8f9fa;color:#111;font-weight:800;font-size:11px;display:flex;align-items:center;justify-content:center;border:1.5px solid #333;box-shadow:0 2px 4px rgba(0,0,0,.5);z-index:4}
-.rp-bet{position:absolute;background:rgba(0,0,0,.62);color:#fff;font-size:12px;font-weight:700;padding:2px 8px;border-radius:10px;white-space:nowrap;transform:translate(-50%,-50%);z-index:3;border:1px solid rgba(255,255,255,.15)}
+
+.rp-btn{position:absolute;width:24px;height:24px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#ef4444,#b91c1c);color:#ffffff;font-weight:900;font-size:11.5px;display:flex;align-items:center;justify-content:center;border:2px solid #ffffff;box-shadow:0 0 0 1.5px #7f1d1d,0 3px 6px rgba(0,0,0,.6);z-index:4;transform:translate(-50%,-50%)}
+
+/* Приятный золотисто-янтарный цвет цифр ставок */
+.rp-bet{position:absolute;background:rgba(14,22,18,.82);color:#fde047;font-size:12px;font-weight:700;padding:2px 9px;border-radius:10px;white-space:nowrap;transform:translate(-50%,-50%);z-index:3;border:1px solid rgba(253,224,71,.38);box-shadow:0 2px 5px rgba(0,0,0,.45)}
+
 .rp-eq{position:absolute;top:-10px;right:-8px;background:#e0ad18;color:#111;font-weight:800;font-size:11px;padding:1px 5px;border-radius:6px;z-index:5;box-shadow:0 1px 4px rgba(0,0,0,.5)}
 .rp-controls{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:8px;margin:14px 0}
 .rp-controls button{padding:7px 13px;font-size:14px}
 .rp-streets{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin:8px 0}
-.rp-streets button.active{background:var(--blue);border-color:var(--blue);color:#fff}
+.rp-streets button.active{background:var(--felt);border-color:var(--felt);color:#fff}
+[data-theme="dark"] .rp-streets button.active{color:#0e1713}
 .rp-status{text-align:center;font-size:15px;font-weight:600;margin:8px 0;min-height:24px}
 .rp-log{max-width:860px;margin:12px auto;background:var(--card);border:1px solid var(--line);border-radius:6px;max-height:170px;overflow-y:auto;padding:6px 10px;font-size:13px}
 .rp-log div{padding:3px 6px;border-radius:4px;cursor:pointer}
-.rp-log div:hover{background:rgba(127,127,127,.1)}
-.rp-log div.cur{background:rgba(31,92,63,.22);font-weight:700}
-@media(max-width:650px){.rp-table-wrap{height:380px;border-radius:120px}.rp-seat{width:112px}}
+.rp-log div:hover{background:var(--felt-soft)}
+.rp-log div.cur{background:var(--felt-soft);color:var(--felt);font-weight:700}
+@media(max-width:650px){.rp-table-wrap{height:400px;border-radius:120px}.rp-seat{width:116px}}
 </style>
 
 <div class="rp-top">
   <div><a class="btn-link" href="__BACK_URL__">← Назад к раздачам</a></div>
-  <div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <button type="button" class="sec" id="rp-alias-btn" onclick="toggleAliases()">Имена: Братва</button>
     <button type="button" class="sec" id="rp-unit-btn" onclick="toggleUnit()">Валюта: $</button>
     <button type="button" class="sec" onclick="copyRawHand(this)">Скопировать раздачу</button>
   </div>
@@ -391,21 +420,81 @@ def render_replayer_html(hand_row, back_url="/hands"):
 const DATA = __PAYLOAD__;
 let curStep = 0;
 let unitMode = 'usd';
+let useAliases = (localStorage.getItem('mpt-rp-aliases') || '1') === '1';
+
+const GOBLIN_NAMES = [
+  'Баралгин', 'Пендальф', 'Фёдор Сумкин', 'Агроном', 'Логоваз',
+  'Гиви', 'Голый', 'Сеня Ганджубас', 'Мерин', 'Пипин'
+];
+
+function buildAliasMap() {
+  const pool = [...GOBLIN_NAMES];
+  let seed = 0;
+  const idStr = String(DATA.id || '0');
+  for (let i = 0; i < idStr.length; i++) {
+    seed = ((seed * 31) + idStr.charCodeAt(i)) >>> 0;
+  }
+  for (let i = pool.length - 1; i > 0; i--) {
+    seed = ((seed * 1664525) + 1013904223) >>> 0;
+    const j = seed % (i + 1);
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  const map = {};
+  let idx = 0;
+  if (DATA.steps && DATA.steps.length > 0) {
+    DATA.steps[0].players.forEach(p => {
+      if (p.name !== 'Hero') {
+        map[p.name] = pool[idx % pool.length];
+        idx++;
+      }
+    });
+  }
+  return map;
+}
+
+const ALIAS_MAP = buildAliasMap();
+
+function dispName(rawName) {
+  if (!useAliases || rawName === 'Hero') return rawName;
+  return ALIAS_MAP[rawName] || rawName;
+}
+
+function formatTextWithAliases(text) {
+  if (!useAliases || !text) return text;
+  let out = text;
+  Object.entries(ALIAS_MAP).forEach(([orig, alias]) => {
+    out = out.split(orig).join(alias);
+  });
+  return out;
+}
 
 const LAYOUTS = {
-  2: [[50,86],[50,14]],
-  3: [[50,86],[16,28],[84,28]],
-  4: [[50,86],[13,50],[50,14],[87,50]],
-  5: [[50,86],[13,60],[22,18],[78,18],[87,60]],
-  6: [[50,86],[13,66],[13,28],[50,13],[87,28],[87,66]],
-  7: [[50,86],[14,70],[11,36],[32,14],[68,14],[89,36],[86,70]],
-  8: [[50,86],[16,74],[10,44],[24,16],[50,12],[76,16],[90,44],[84,74]],
-  9: [[50,86],[18,76],[10,50],[18,22],[39,12],[61,12],[82,22],[90,50],[82,76]]
+  2: [[50,84],[50,16]],
+  3: [[50,84],[16,28],[84,28]],
+  4: [[50,84],[13,50],[50,16],[87,50]],
+  5: [[50,84],[13,60],[22,18],[78,18],[87,60]],
+  6: [[50,84],[13,66],[13,28],[50,15],[87,28],[87,66]],
+  7: [[50,84],[14,70],[11,36],[32,15],[68,15],[89,36],[86,70]],
+  8: [[50,84],[16,74],[10,44],[24,16],[50,14],[76,16],[90,44],[84,74]],
+  9: [[50,84],[18,76],[10,50],[18,22],[39,14],[61,14],[82,22],[90,50],[82,76]]
 };
 
 function fmtVal(v) {
   if (unitMode === 'bb') return (v / DATA.bb).toFixed(1) + ' bb';
   return '$' + v.toFixed(2);
+}
+
+function toggleAliases() {
+  useAliases = !useAliases;
+  localStorage.setItem('mpt-rp-aliases', useAliases ? '1' : '0');
+  updateAliasBtn();
+  rebuildLog();
+  render();
+}
+
+function updateAliasBtn() {
+  const btn = document.getElementById('rp-alias-btn');
+  if (btn) btn.textContent = 'Имена: ' + (useAliases ? 'Братва' : 'ID');
 }
 
 function toggleUnit() {
@@ -424,10 +513,17 @@ function copyRawHand(btn) {
 
 function cardHtml(code, hidden, extraCls) {
   if (hidden || !code || code.length < 2) return '<div class="rp-card back"></div>';
-  const r = code[0], s = code[1];
+  const r = code[0] === 'T' ? '10' : code[0];
+  const s = code[1].toLowerCase();
   const map = {s:'♠', h:'♥', d:'♦', c:'♣'};
-  const isRed = (s === 'h' || s === 'd');
-  return '<div class="rp-card ' + (isRed ? 'red' : 'black') + (extraCls ? ' ' + extraCls : '') + '"><span>' + r + '</span><span>' + (map[s] || s) + '</span></div>';
+  const suitCls = 'suit-' + (map[s] ? s : 's');
+  const tenCls = r === '10' ? ' ten' : '';
+  return (
+    '<div class="rp-card ' + suitCls + (extraCls ? ' ' + extraCls : '') + '">' +
+      '<div class="rp-card-tl"><span>' + r + '</span><span class="s">' + (map[s] || s) + '</span></div>' +
+      '<div class="rp-card-big' + tenCls + '">' + r + '</div>' +
+    '</div>'
+  );
 }
 
 function goStep(idx) {
@@ -435,7 +531,19 @@ function goStep(idx) {
   render();
 }
 
+function rebuildLog() {
+  const logEl = document.getElementById('rp-log');
+  logEl.innerHTML = '';
+  DATA.steps.forEach((st, i) => {
+    const d = document.createElement('div');
+    d.textContent = (i + 1) + '. [' + st.street + '] ' + formatTextWithAliases(st.desc);
+    d.onclick = () => goStep(i);
+    logEl.appendChild(d);
+  });
+}
+
 function initUI() {
+  updateAliasBtn();
   const stBar = document.getElementById('rp-streets');
   Object.entries(DATA.streets).forEach(([name, idx]) => {
     const b = document.createElement('button');
@@ -446,14 +554,7 @@ function initUI() {
     b.onclick = () => goStep(idx);
     stBar.appendChild(b);
   });
-
-  const logEl = document.getElementById('rp-log');
-  DATA.steps.forEach((st, i) => {
-    const d = document.createElement('div');
-    d.textContent = (i + 1) + '. [' + st.street + '] ' + st.desc;
-    d.onclick = () => goStep(i);
-    logEl.appendChild(d);
-  });
+  rebuildLog();
 }
 
 function render() {
@@ -466,7 +567,7 @@ function render() {
     potEl.textContent = 'Банк: ' + fmtVal(st.pot);
   }
 
-  document.getElementById('rp-status').textContent = st.desc;
+  document.getElementById('rp-status').textContent = formatTextWithAliases(st.desc);
   document.getElementById('rp-counter').textContent = (curStep + 1) + ' / ' + DATA.steps.length;
 
   const boardEl = document.getElementById('rp-board');
@@ -508,17 +609,19 @@ function render() {
       cardsStr = '<div class="rp-cards">' + cardHtml(p.cards[0], !show) + cardHtml(p.cards[1], !show) + '</div>';
     }
     const eqBadge = (p.equity !== null && p.equity !== undefined) ? '<div class="rp-eq">' + p.equity + '%</div>' : '';
+    const posHtml = p.pos ? '<span class="rp-pos-tag">[' + p.pos + ']</span>' : '';
 
     seat.innerHTML = cardsStr +
       '<div class="rp-box">' + eqBadge +
-      '<div class="rp-name">' + (p.pos ? '[' + p.pos + '] ' : '') + p.name + '</div>' +
+      '<div class="rp-name">' + posHtml + '<span class="rp-nick">' + dispName(p.name) + '</span></div>' +
       '<div class="rp-stack">' + fmtVal(p.stack) + '</div>' +
       '<div class="rp-act">' + (p.last_action || '') + '</div>' +
       '</div>';
     tbl.appendChild(seat);
 
-    const bx = x + (50 - x) * 0.42;
-    const by = y + (50 - y) * 0.42;
+    const betYOffset = y > 65 ? -4 : (y < 35 ? 3 : 0);
+    const bx = x + (50 - x) * 0.48;
+    const by = y + (50 - y) * 0.48 + betYOffset;
 
     if (p.bet > 0) {
       const betEl = document.createElement('div');
@@ -530,10 +633,24 @@ function render() {
     }
 
     if (p.is_btn) {
+      let btnX, btnY;
+      if (x < 35) {
+        btnX = x + 10.5;
+        btnY = y + 3.5;
+      } else if (x > 65) {
+        btnX = x - 10.5;
+        btnY = y + 3.5;
+      } else if (y > 50) {
+        btnX = x + 11.2;
+        btnY = y + 2.5;
+      } else {
+        btnX = x - 11.2;
+        btnY = y + 2.5;
+      }
       const btnEl = document.createElement('div');
       btnEl.className = 'rp-btn';
-      btnEl.style.left = (x + (50 - x) * 0.25 + 6) + '%';
-      btnEl.style.top = (y + (50 - y) * 0.25) + '%';
+      btnEl.style.left = btnX + '%';
+      btnEl.style.top = btnY + '%';
       btnEl.textContent = 'D';
       tbl.appendChild(btnEl);
     }

@@ -1,8 +1,14 @@
 import os
+import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+if getattr(sys, "frozen", False):
+    HERE = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    HERE = os.path.dirname(os.path.abspath(__file__))
+
 DB_PATH = os.path.join(HERE, "tracker.db")
 HANDS_DIR = os.path.join(HERE, "hands")
+
 PORT = 8766
 
 ORDER = ["BTN", "CO", "HJ", "UTG", "SB", "BB", "BTN/SB"]
