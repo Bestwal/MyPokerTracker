@@ -49,7 +49,36 @@ svg{width:100%;height:auto;background:var(--card);border:1px solid var(--line)}
 .m-cell:hover{outline:2px solid #fff;z-index:2}
 .m-combo{font-weight:700;font-size:12px;line-height:1.15}
 .m-val{font-size:11px;line-height:1.15;margin-top:2px;opacity:.95}
-.m-cnt{font-size:9px;opacity:.7}"""
+.m-cnt{font-size:9px;opacity:.7}
+.c-badge{display:inline-flex;align-items:center;justify-content:center;min-width:26px;padding:1px 5px;margin-right:3px;border-radius:4px;font-weight:700;font-size:12px;border:1px solid rgba(127,127,127,.28);letter-spacing:-.2px}
+.c-s{color:#1d2420;background:rgba(100,110,105,.12);border-color:rgba(100,110,105,.35)}
+.c-h{color:#c92a2a;background:rgba(201,42,42,.10);border-color:rgba(201,42,42,.35)}
+.c-d{color:#1971c2;background:rgba(25,113,194,.10);border-color:rgba(25,113,194,.35)}
+.c-c{color:#2b8a3e;background:rgba(43,138,62,.10);border-color:rgba(43,138,62,.35)}
+@media(prefers-color-scheme:dark){
+  .c-s{color:#e9ecef;background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.24)}
+  .c-h{color:#ff8787;background:rgba(255,107,107,.14);border-color:rgba(255,107,107,.35)}
+  .c-d{color:#74c0fc;background:rgba(77,171,247,.14);border-color:rgba(77,171,247,.35)}
+  .c-c{color:#69db7c;background:rgba(81,207,102,.14);border-color:rgba(81,207,102,.35)}
+}
+.c-sep{margin:0 4px;color:var(--mut);font-weight:600}
+.rp-wrap{position:relative;display:inline-block}
+.rp-btn{background:var(--card);color:var(--fg);border:1px solid var(--line);font-weight:500;display:inline-flex;align-items:center;gap:6px}
+.rp-btn.has-val{border-color:var(--felt);background:rgba(31,92,63,.12);font-weight:600}
+.rp-pop{display:none;position:absolute;top:calc(100% + 6px);left:0;z-index:50;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;box-shadow:0 12px 32px rgba(0,0,0,.28);width:430px;max-width:94vw}
+.rp-pop.open{display:block}
+.rp-presets{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px}
+.rp-presets button{padding:3px 7px;font-size:11px;background:var(--bg);color:var(--fg);border:1px solid var(--line);font-weight:500}
+.rp-presets button:hover{border-color:var(--felt)}
+.rp-grid{display:grid;grid-template-columns:repeat(13,1fr);gap:2px;user-select:none}
+.rp-cell{text-align:center;font-size:11px;font-weight:600;padding:5px 0;border-radius:3px;cursor:pointer;background:var(--bg);color:var(--fg);border:1px solid transparent}
+.rp-cell.pair{border-color:rgba(127,127,127,.4)}
+.rp-cell:hover{border-color:var(--fg)}
+.rp-cell.sel-hero{background:#2b8a3e;color:#fff;border-color:#2b8a3e}
+.rp-cell.sel-opp{background:#c92a2a;color:#fff;border-color:#c92a2a}
+.rp-foot{display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:12px}"""
+
+SUIT_MAP = {"s": ("♠", "c-s"), "h": ("♥", "c-h"), "d": ("♦", "c-d"), "c": ("♣", "c-c")}
 
 def build_url(path, **params):
     clean = {k: v for k, v in params.items() if v not in ("", None)}
@@ -60,6 +89,22 @@ def cls(x):
 
 def fmt_cards(c):
     return c.replace("s", "♠").replace("h", "♥").replace("d", "♦").replace("c", "♣")
+
+def render_cards_badges(cards_str):
+    if not cards_str:
+        return "<span class='mut'>—</span>"
+    groups = []
+    for part in cards_str.split("|"):
+        badges = []
+        for token in part.strip().split():
+            if len(token) == 2 and token[1].lower() in SUIT_MAP:
+                rank = html.escape(token[0].upper())
+                sym, s_cls = SUIT_MAP[token[1].lower()]
+                badges.append("<span class='c-badge %s'>%s%s</span>" % (s_cls, rank, sym))
+            else:
+                badges.append(html.escape(fmt_cards(token)))
+        groups.append("".join(badges))
+    return "<span class='c-sep'>|</span>".join(groups)
 
 def render_page(body, room="", hero=""):
     stat_href = build_url("/", room=room, hero=hero)

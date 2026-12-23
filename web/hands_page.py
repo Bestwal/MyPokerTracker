@@ -1,50 +1,162 @@
 from contextlib import closing
 import html
 from config import HAND_RANKS, ORDER, PERIODS, RANKS
-from core.poker_math import is_rush_hand, stake_label
+from core.poker_math import is_rush_hand, normalize_combo, stake_label
 from database.db import connect_db, get_hand_by_id, get_profiles, query_rows
 from replay.replayer import render_replayer_html
-from web.layout import build_url, cls, fmt_cards, render_page, top_controls
+from web.layout import build_url, cls, render_cards_badges, render_page, top_controls
 
-def parse_combo_parts(combo_str):
-    s = (combo_str or "").strip()
-    if len(s) >= 2 and s[0].upper() in RANKS and s[1].upper() in RANKS:
-        c1, c2 = s[0].upper(), s[1].upper()
-        suit = s[2].lower() if len(s) >= 3 and s[2].lower() in ("s", "o") else ""
-        return c1, c2, suit
-    return "", "", ""
+ALL_COMBOS = set()
+for _i, _r1 in enumerate(HAND_RANKS):
+    for _j, _r2 in enumerate(HAND_RANKS):
+        if _i == _j:
+            ALL_COMBOS.add(_r1 + _r2)
+        elif _i < _j:
+            ALL_COMBOS.add(_r1 + _r2 + "s")
+        else:
+            ALL_COMBOS.add(_r2 + _r1 + "o")
 
-def match_hand_filter(cards_str, c1, c2, suit_type):
-    if not c1 and not c2 and not suit_type:
-        return True
-    parts = (cards_str or "").strip().split()
-    if len(parts) != 2 or len(parts[0]) != 2 or len(parts[1]) != 2:
-        return False
-    r1, s1 = parts[0][0].upper(), parts[0][1].lower()
-    r2, s2 = parts[1][0].upper(), parts[1][1].lower()
-    is_suited = s1 == s2
+def _parse_range_str(range_str):
+    if not range_str:
+        return set()
+    res = set()
+    for tok in range_str.replace(" ", "").split(","):
+        if not tok:
+            continue
+        if len(tok) == 2 and tok[0] in RANKS and tok[1] in RANKS:
+            if tok[0] == tok[1]:
+                res.add(tok)
+            else:
+                res.add(tok + "s")
+                res.add(tok + "o")
+        elif tok in ALL_COMBOS:
+            res.add(tok)
+    return res
 
-    if suit_type == "s" and not is_suited:
-        return False
-    if suit_type == "o" and is_suited:
-        return False
+def _legacy_to_range(c1, c2, suit):
+    if not c1 and not c2 and not suit:
+        return set()
+    res = set()
+    for combo in ALL_COMBOS:
+        r1, r2 = combo[0], combo[1]
+        st = combo[2] if len(combo) == 3 else ""
+        if suit == "s" and st != "s":
+            continue
+        if suit == "o" and st != "o":
+            continue
+        if c1 and c2:
+            if (r1 == c1 and r2 == c2) or (r1 == c2 and r2 == c1):
+                res.add(combo)
+        elif c1 or c2:
+            t = c1 or c2
+            if r1 == t or r2 == t:
+                res.add(combo)
+        else:
+            res.add(combo)
+    return res
 
-    if c1 and c2:
-        return (r1 == c1 and r2 == c2) or (r1 == c2 and r2 == c1)
-    target = c1 or c2
-    if target:
-        return r1 == target or r2 == target
-    return True
+def _range_picker_widget(prefix, label, selected_set, sel_class):
+    sel_list = sorted(selected_set)
+    val_str = ",".join(sel_list)
+    if not sel_list:
+        btn_text = "%s: Все ▾" % label
+    elif len(sel_list) <= 3:
+        btn_text = "%s: %s ▾" % (label, ", ".join(sel_list))
+    else:
+        btn_text = "%s: %s... (%d) ▾" % (label, ", ".join(sel_list[:2]), len(sel_list))
 
-def match_opp_filter(opp_cards_str, oc1, oc2, osuit):
-    if not oc1 and not oc2 and not osuit:
-        return True
-    if not opp_cards_str:
-        return False
-    for hand in opp_cards_str.split("|"):
-        if match_hand_filter(hand.strip(), oc1, oc2, osuit):
-            return True
-    return False
+    cells = []
+    for i, r1 in enumerate(HAND_RANKS):
+        for j, r2 in enumerate(HAND_RANKS):
+            if i == j:
+                combo, p_cls = r1 + r2, " pair"
+            elif i < j:
+                combo, p_cls = r1 + r2 + "s", ""
+            else:
+                combo, p_cls = r2 + r1 + "o", ""
+            s_cls = (" " + sel_class) if combo in selected_set else ""
+            cells.append(
+                "<div class='rp-cell%s%s' data-c='%s' onclick=\"rpToggle('%s','%s','%s')\">%s</div>"
+                % (p_cls, s_cls, combo, prefix, combo, sel_class, combo)
+            )
+
+    btn_cls = "rp-btn has-val" if sel_list else "rp-btn"
+    return (
+        "<div class='rp-wrap' id='rp-wrap-%s'>"
+        "<input type='hidden' name='%s' id='rp-inp-%s' value='%s'>"
+        "<button type='button' class='%s' id='rp-btn-%s' onclick=\"rpOpen('%s',event)\">%s</button>"
+        "<div class='rp-pop' id='rp-pop-%s' onclick='event.stopPropagation()'>"
+        "<div class='rp-presets'>"
+        "<button type='button' onclick=\"rpPreset('%s','qq+','%s')\">QQ+</button>"
+        "<button type='button' onclick=\"rpPreset('%s','tt+','%s')\">TT+</button>"
+        "<button type='button' onclick=\"rpPreset('%s','pairs','%s')\">Все пары</button>"
+        "<button type='button' onclick=\"rpPreset('%s','bway','%s')\">Broadway</button>"
+        "<button type='button' onclick=\"rpPreset('%s','sc','%s')\">Suited Conn.</button>"
+        "<button type='button' onclick=\"rpPreset('%s','clear','%s')\">Очистить</button>"
+        "</div>"
+        "<div class='rp-grid'>%s</div>"
+        "<div class='rp-foot'>"
+        "<span class='mut' id='rp-cnt-%s'>Выбрано: %d</span>"
+        "<button type='submit'>Применить</button>"
+        "</div>"
+        "</div>"
+        "</div>"
+        % (
+            prefix,
+            prefix, prefix, html.escape(val_str, quote=True),
+            btn_cls, prefix, prefix, html.escape(btn_text),
+            prefix,
+            prefix, sel_class,
+            prefix, sel_class,
+            prefix, sel_class,
+            prefix, sel_class,
+            prefix, sel_class,
+            prefix, sel_class,
+            "".join(cells),
+            prefix, len(sel_list),
+        )
+    )
+
+RANGE_PICKER_JS = """<script>
+function rpOpen(id, e){
+  e.stopPropagation();
+  document.querySelectorAll('.rp-pop').forEach(p => { if(p.id !== 'rp-pop-'+id) p.classList.remove('open'); });
+  document.getElementById('rp-pop-'+id).classList.toggle('open');
+}
+document.addEventListener('click', () => {
+  document.querySelectorAll('.rp-pop').forEach(p => p.classList.remove('open'));
+});
+function rpSync(id){
+  const pop = document.getElementById('rp-pop-'+id);
+  const sel = Array.from(pop.querySelectorAll('.rp-cell.sel-hero, .rp-cell.sel-opp')).map(el => el.dataset.c);
+  document.getElementById('rp-inp-'+id).value = sel.join(',');
+  document.getElementById('rp-cnt-'+id).textContent = 'Выбрано: ' + sel.length;
+  const btn = document.getElementById('rp-btn-'+id);
+  const title = id === 'hr' ? 'Карты Hero' : 'Карты Опп';
+  if(sel.length === 0){ btn.textContent = title + ': Все ▾'; btn.classList.remove('has-val'); }
+  else if(sel.length <= 3){ btn.textContent = title + ': ' + sel.join(', ') + ' ▾'; btn.classList.add('has-val'); }
+  else { btn.textContent = title + ': ' + sel.slice(0,2).join(', ') + '... (' + sel.length + ') ▾'; btn.classList.add('has-val'); }
+}
+function rpToggle(id, combo, cls){
+  const el = document.querySelector('#rp-pop-'+id+' .rp-cell[data-c="'+combo+'"]');
+  if(el){ el.classList.toggle(cls); rpSync(id); }
+}
+function rpPreset(id, type, cls){
+  const sets = {
+    'qq+': ['AA','KK','QQ'],
+    'tt+': ['AA','KK','QQ','JJ','TT'],
+    'pairs': ['AA','KK','QQ','JJ','TT','99','88','77','66','55','44','33','22'],
+    'bway': ['AA','KK','QQ','JJ','TT','AKs','AQs','AJs','ATs','KQs','KJs','KTs','QJs','QTs','JTs','AKo','AQo','AJo','ATo','KQo','KJo','KTo','QJo','QTo','JTo'],
+    'sc': ['JTs','T9s','98s','87s','76s','65s','54s']
+  };
+  const target = new Set(sets[type] || []);
+  document.querySelectorAll('#rp-pop-'+id+' .rp-cell').forEach(el => {
+    if(target.has(el.dataset.c)) el.classList.add(cls);
+    else el.classList.remove(cls);
+  });
+  rpSync(id);
+}
+</script>"""
 
 def hands_view(q):
     pos = q.get("pos", [""])[0]
@@ -58,29 +170,19 @@ def hands_view(q):
     if period not in dict(PERIODS) and period != "custom":
         period = "24h"
 
-    c1 = q.get("c1", [""])[0].strip().upper()
-    c2 = q.get("c2", [""])[0].strip().upper()
-    suit = q.get("suit", [""])[0].strip().lower()
-    if c1 not in RANKS:
-        c1 = ""
-    if c2 not in RANKS:
-        c2 = ""
-    if suit not in ("s", "o"):
-        suit = ""
+    hr_raw = q.get("hr", [""])[0].strip()
+    or_raw = q.get("or", [""])[0].strip()
+    hero_range = _parse_range_str(hr_raw)
+    opp_range = _parse_range_str(or_raw)
 
-    oc1 = q.get("oc1", [""])[0].strip().upper()
-    oc2 = q.get("oc2", [""])[0].strip().upper()
-    osuit = q.get("osuit", [""])[0].strip().lower()
-    if oc1 not in RANKS:
-        oc1 = ""
-    if oc2 not in RANKS:
-        oc2 = ""
-    if osuit not in ("s", "o"):
-        osuit = ""
+    if not hero_range:
+        c1 = q.get("c1", [""])[0].strip().upper()
+        c2 = q.get("c2", [""])[0].strip().upper()
+        suit = q.get("suit", [""])[0].strip().lower()
+        hero_range = _legacy_to_range(c1, c2, suit)
 
-    legacy_combo = q.get("combo", [""])[0].strip()
-    if legacy_combo and not c1 and not c2:
-        c1, c2, suit = parse_combo_parts(legacy_combo)
+    hr_param = ",".join(sorted(hero_range))
+    or_param = ",".join(sorted(opp_range))
 
     sort_by = q.get("sort", ["ts"])[0]
     if sort_by not in ("ts", "pot", "net", "ev"):
@@ -97,10 +199,7 @@ def hands_view(q):
             conn, period=period, room=room, hero=hero, desc=True,
             date_from=date_from, date_to=date_to, ts_from=ts_from, ts_to=ts_to
         )
-        extra_h = {
-            "pos": pos, "res": res, "c1": c1, "c2": c2, "suit": suit,
-            "oc1": oc1, "oc2": oc2, "osuit": osuit, "sort": sort_by, "dir": sort_dir
-        }
+        extra_h = {"pos": pos, "res": res, "hr": hr_param, "or": or_param, "sort": sort_by, "dir": sort_dir}
         controls = top_controls(
             conn, period, room, hero, "/hands", "$", stake,
             date_from=date_from, date_to=date_to, extra_hidden=extra_h
@@ -116,10 +215,13 @@ def hands_view(q):
 
     if stake:
         rows = [r for r in rows if stake_label(r["sb"] or 0.0, r["bb"] or 0.0, r["tbl"], r["id"]) == stake]
-    if c1 or c2 or suit:
-        rows = [r for r in rows if match_hand_filter(r["cards"], c1, c2, suit)]
-    if oc1 or oc2 or osuit:
-        rows = [r for r in rows if match_opp_filter(r["opp_cards"], oc1, oc2, osuit)]
+    if hero_range:
+        rows = [r for r in rows if normalize_combo(r["cards"]) in hero_range]
+    if opp_range:
+        rows = [
+            r for r in rows
+            if r["opp_cards"] and any(normalize_combo(h.strip()) in opp_range for h in r["opp_cards"].split("|"))
+        ]
     if pos:
         rows = [r for r in rows if r["pos"] == pos]
     if res == "won":
@@ -151,19 +253,9 @@ def hands_view(q):
         " selected" if v == cur else "",
         html.escape(t),
     )
-    rank_opts_1 = opt("", "Карта 1", c1) + "".join(opt(rk, rk, c1) for rk in HAND_RANKS)
-    rank_opts_2 = opt("", "Карта 2", c2) + "".join(opt(rk, rk, c2) for rk in HAND_RANKS)
-    suit_opts = "".join(
-        opt(v, t, suit)
-        for v, t in [("", "Suited + Offsuit"), ("s", "Suited (s)"), ("o", "Offsuit (o)")]
-    )
-    opp_opts_1 = opt("", "Опп 1", oc1) + "".join(opt(rk, rk, oc1) for rk in HAND_RANKS)
-    opp_opts_2 = opt("", "Опп 2", oc2) + "".join(opt(rk, rk, oc2) for rk in HAND_RANKS)
-    opp_suit_opts = "".join(
-        opt(v, t, osuit)
-        for v, t in [("", "Масть опп."), ("s", "Опп Suited (s)"), ("o", "Опп Offsuit (o)")]
-    )
     stake_opts = opt("", "Все лимиты", stake) + "".join(opt(st, st, stake) for st in available_stakes)
+    hero_picker = _range_picker_widget("hr", "Карты Hero", hero_range, "sel-hero")
+    opp_picker = _range_picker_widget("or", "Карты Опп", opp_range, "sel-opp")
 
     form = (
         controls
@@ -180,14 +272,7 @@ def hands_view(q):
         "<select name=pos>%s</select>"
         "<select name=res>%s</select>"
         "<select name=stake title='Лимит'>%s</select>"
-        "<span class='mut' style='font-size:13px'>Hero:</span>"
-        "<select name=c1 title='Первая карта Hero'>%s</select>"
-        "<select name=c2 title='Вторая карта Hero'>%s</select>"
-        "<select name=suit title='Тип масти Hero'>%s</select>"
-        "<span class='mut' style='font-size:13px'>Опп:</span>"
-        "<select name=oc1 title='Первая карта оппонента'>%s</select>"
-        "<select name=oc2 title='Вторая карта оппонента'>%s</select>"
-        "<select name=osuit title='Тип масти оппонента'>%s</select>"
+        "%s%s"
         "<button>Показать</button>"
         "</form>"
         % (
@@ -213,12 +298,8 @@ def hands_view(q):
                 ]
             ),
             stake_opts,
-            rank_opts_1,
-            rank_opts_2,
-            suit_opts,
-            opp_opts_1,
-            opp_opts_2,
-            opp_suit_opts,
+            hero_picker,
+            opp_picker,
         )
     )
 
@@ -228,8 +309,8 @@ def hands_view(q):
         arrow = (" ▼" if sort_dir == "desc" else " ▲") if is_act else " ↕"
         href = build_url(
             "/hands", room=room, hero=hero, period=period, date_from=date_from, date_to=date_to,
-            ts_from=ts_from, ts_to=ts_to, pos=pos, res=res, c1=c1, c2=c2, suit=suit,
-            oc1=oc1, oc2=oc2, osuit=osuit, stake=stake, sort=col_key, dir=next_dir
+            ts_from=ts_from, ts_to=ts_to, pos=pos, res=res, hr=hr_param, **{"or": or_param},
+            stake=stake, sort=col_key, dir=next_dir
         )
         cls_s = "sort-link active" if is_act else "sort-link"
         return "<th><a class='%s' href='%s'>%s%s</a></th>" % (
@@ -248,8 +329,8 @@ def hands_view(q):
 
     back_href = build_url(
         "/hands", room=room, hero=hero, period=period, date_from=date_from, date_to=date_to,
-        ts_from=ts_from, ts_to=ts_to, pos=pos, res=res, c1=c1, c2=c2, suit=suit,
-        oc1=oc1, oc2=oc2, osuit=osuit, stake=stake, sort=sort_by, dir=sort_dir
+        ts_from=ts_from, ts_to=ts_to, pos=pos, res=res, hr=hr_param, **{"or": or_param},
+        stake=stake, sort=sort_by, dir=sort_dir
     )
 
     trs = "".join(
@@ -263,8 +344,8 @@ def hands_view(q):
             html.escape(r["ts"]),
             html.escape(stake_label(r["sb"] or 0.0, r["bb"] or 0.0, r["tbl"], r["id"])),
             html.escape(r["pos"]),
-            fmt_cards(r["cards"]),
-            fmt_cards(r["opp_cards"]) if r["opp_cards"] else "<span class='mut'>—</span>",
+            render_cards_badges(r["cards"]),
+            render_cards_badges(r["opp_cards"]),
             r["pot"] or 0.0,
             ((r["pot"] or 0.0) / r["bb"]) if r["bb"] else 0.0,
             cls(r["net"]),
@@ -280,7 +361,8 @@ def hands_view(q):
         if rows else ""
     )
     return render_page(
-        "<h2>Раздачи (%d%s)</h2>%s<div class=wrap><table>%s%s</table></div>" % (len(rows), summary_badge, form, thead, trs),
+        "<h2>Раздачи (%d%s)</h2>%s<div class=wrap><table>%s%s</table></div>%s"
+        % (len(rows), summary_badge, form, thead, trs, RANGE_PICKER_JS),
         room=room,
         hero=hero,
     )
@@ -293,7 +375,7 @@ def hand_view(hid, back_url="/hands"):
         html.escape(r["ts"]),
         html.escape(stake_label(r["sb"] or 0.0, r["bb"] or 0.0, r["tbl"], r["id"])),
         html.escape(r["pos"]),
-        fmt_cards(r["cards"]),
+        render_cards_badges(r["cards"]),
         cls(r["net"]),
         r["net"] or 0.0,
     )
