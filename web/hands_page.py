@@ -1,5 +1,6 @@
 from contextlib import closing
 import html
+from urllib.parse import parse_qs
 from config import HAND_RANKS, ORDER, PERIODS, RANKS
 from core.poker_math import is_rush_hand, normalize_combo, stake_label
 from database.db import connect_db, get_hand_by_id, get_profiles, query_rows
@@ -158,7 +159,12 @@ function rpPreset(id, type, cls){
 }
 </script>"""
 
-def hands_view(q):
+def hands_view(q, current_id=None):
+    page_size = 100
+    try:
+        page = max(1, int(q.get("page", ["1"])[0]))
+    except ValueError:
+        page = 1
     pos = q.get("pos", [""])[0]
     res = q.get("res", [""])[0]
     stake = q.get("stake", [""])[0].strip()
@@ -196,8 +202,8 @@ def hands_view(q):
         room = q.get("room", [rooms[0]])[0]
         hero = q.get("hero", [heroes[0]])[0]
         rows = query_rows(
-            conn, period=period, room=room, hero=hero, desc=True,
-            date_from=date_from, date_to=date_to, ts_from=ts_from, ts_to=ts_to
+            conn, period=period, room=room, hero=hero, desc=sort_dir == "desc",
+            date_from=date_from, date_to=date_to, ts_from=ts_from, ts_to=ts_to, sort_by=sort_by
         )
         extra_h = {"pos": pos, "res": res, "hr": hr_param, "or": or_param, "sort": sort_by, "dir": sort_dir}
         controls = top_controls(
@@ -235,18 +241,29 @@ def hands_view(q):
     elif res == "ev":
         rows = [r for r in rows if r["ev_net"] is not None]
 
-    reverse = sort_dir == "desc"
-    if sort_by == "ts":
-        rows.sort(key=lambda r: r["ts"] or "", reverse=reverse)
-    elif sort_by == "pot":
-        rows.sort(key=lambda r: r["pot"] or 0.0, reverse=reverse)
-    elif sort_by == "net":
-        rows.sort(key=lambda r: r["net"] or 0.0, reverse=reverse)
-    elif sort_by == "ev":
-        rows.sort(
-            key=lambda r: (r["ev_net"] is not None, r["ev_net"] if r["ev_net"] is not None else -1e18),
-            reverse=reverse,
+    list_params = dict(
+        room=room, hero=hero, period=period, date_from=date_from, date_to=date_to,
+        ts_from=ts_from, ts_to=ts_to, pos=pos, res=res, hr=hr_param, **{"or": or_param},
+        stake=stake, sort=sort_by, dir=sort_dir
+    )
+    page_count = max(1, (len(rows) + page_size - 1) // page_size)
+    page = min(page, page_count)
+    start = (page - 1) * page_size
+    stop = min(start + page_size, len(rows))
+
+    def hand_href(index):
+        return build_url(
+            "/hand", id=rows[index]["id"],
+            back=build_url("/hands", **list_params, page=index // page_size + 1),
         )
+
+    if current_id is not None:
+        for index, row in enumerate(rows):
+            if row["id"] == current_id:
+                prev = _nav_link(hand_href(index - 1), "← Предыдущая раздача") if index else ""
+                next_link = _nav_link(hand_href(index + 1), "Следующая раздача →") if index + 1 < len(rows) else ""
+                return "<nav aria-label='Раздачи'>%s %s</nav>" % (prev, next_link)
+        return ""
 
     opt = lambda v, t, cur: "<option value='%s'%s>%s</option>" % (
         html.escape(v, quote=True),
@@ -327,11 +344,13 @@ def hands_view(q):
         )
     )
 
-    back_href = build_url(
-        "/hands", room=room, hero=hero, period=period, date_from=date_from, date_to=date_to,
-        ts_from=ts_from, ts_to=ts_to, pos=pos, res=res, hr=hr_param, **{"or": or_param},
-        stake=stake, sort=sort_by, dir=sort_dir
-    )
+    pager = "<nav aria-label='Страницы раздач'>"
+    if page > 1:
+        pager += _nav_link(build_url("/hands", **list_params, page=page - 1), "← Назад")
+    pager += " <span>Страница %d из %d</span> " % (page, page_count)
+    if page < page_count:
+        pager += _nav_link(build_url("/hands", **list_params, page=page + 1), "Далее →")
+    pager += "</nav>"
 
     trs = "".join(
         "<tr class='hand-row' onclick=\"window.location='%s'\">"
@@ -339,8 +358,8 @@ def hands_view(q):
         "<td>$%.2f <span class='mut'>(%.1f bb)</span></td>"
         "<td class=%s>$%+.2f</td><td>%s</td></tr>"
         % (
-            html.escape(build_url("/hand", id=r["id"], back=back_href), quote=True),
-            html.escape(build_url("/hand", id=r["id"], back=back_href), quote=True),
+            html.escape(hand_href(index), quote=True),
+            html.escape(hand_href(index), quote=True),
             html.escape(r["ts"]),
             html.escape(stake_label(r["sb"] or 0.0, r["bb"] or 0.0, r["tbl"], r["id"])),
             html.escape(r["pos"]),
@@ -352,7 +371,7 @@ def hands_view(q):
             r["net"] or 0.0,
             ("$%+.2f" % r["ev_net"]) if r["ev_net"] is not None else "—",
         )
-        for r in rows[:300]
+        for index, r in enumerate(rows[start:stop], start)
     )
 
     total_net = sum((r["net"] or 0.0) for r in rows)
@@ -361,13 +380,19 @@ def hands_view(q):
         if rows else ""
     )
     return render_page(
-        "<h2>Раздачи (%d%s)</h2>%s<div class=wrap><table>%s%s</table></div>%s"
-        % (len(rows), summary_badge, form, thead, trs, RANGE_PICKER_JS),
+        "<h2>Раздачи (%d%s)</h2>%s<div class=wrap><table>%s%s</table></div>%s%s"
+        % (len(rows), summary_badge, form, thead, trs, pager, RANGE_PICKER_JS),
         room=room,
         hero=hero,
     )
 
+def _nav_link(url, label):
+    return "<a class='btn-link' href='%s'>%s</a>" % (html.escape(url, quote=True), label)
+
+
 def hand_view(hid, back_url="/hands"):
+    back_filters = parse_qs(back_url.partition("?")[2]) if back_url.startswith("/hands?") else {}
+    back_url = build_url("/hands", **{key: values[0] for key, values in back_filters.items()})
     r = get_hand_by_id(hid)
     if not r:
         return render_page("<p>Раздача не найдена.</p>")
@@ -379,8 +404,9 @@ def hand_view(hid, back_url="/hands"):
         cls(r["net"]),
         r["net"] or 0.0,
     )
+    nav = hands_view(back_filters, current_id=hid) if back_filters else ""
     return render_page(
-        header + render_replayer_html(r, back_url=back_url or "/hands"),
+        header + nav + render_replayer_html(r, back_url=back_url or "/hands"),
         room=r["room"] or "",
         hero=r["hero"] or "",
     )

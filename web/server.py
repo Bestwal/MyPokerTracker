@@ -1,13 +1,43 @@
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import html
+import logging
 import os
+from threading import Thread
 import time
 from urllib.parse import parse_qs, urlparse
 from config import HERE, PORT
-from database.db import import_path, recalculate_ev_only
+from database.db import import_path, recalculate_derived
 from web.dashboard import dashboard_view
 from web.hands_page import hand_view, hands_view
-from web.layout import build_url
+from web.layout import build_url, render_page
 from web.sessions_page import sessions_view
+
+job = {"active": False, "message": ""}
+
+
+def run_job(action, path):
+    def progress(message):
+        job["message"] = message
+
+    start = time.monotonic()
+    try:
+        if action == "recalc_ev":
+            updated, rejected = recalculate_derived(progress)
+            message = f"Пересчитано раздач: {updated:,} · не удалось разобрать: {rejected:,}"
+        else:
+            files, seen, new, duplicates, rejected, unreadable = import_path(path, progress)
+            message = (
+                f"Файлов: {files:,} · раздач: {seen:,} · новых: {new:,} · "
+                f"дубликатов: {duplicates:,} · отклонено: {rejected:,} · файлов с ошибкой чтения: {unreadable:,}"
+                if files else "Файлы .txt по этому пути не найдены"
+            )
+        progress(f"{message} ({time.monotonic() - start:.2f} сек)")
+    except Exception:
+        logging.exception("Ошибка фоновой операции")
+        progress("Операция завершилась с ошибкой. Подробности в консоли.")
+    finally:
+        job["active"] = False
+
 
 class TrackerHandler(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -30,6 +60,15 @@ class TrackerHandler(BaseHTTPRequestHandler):
             self.reply(hands_view(q))
         elif u.path == "/hand":
             self.reply(hand_view(q.get("id", [""])[0], q.get("back", ["/hands"])[0]))
+        elif u.path == "/progress":
+            if job["active"]:
+                self.reply(render_page(
+                    "<p role='status'>%s</p><script>setTimeout(() => location.reload(), 1500)</script>"
+                    % html.escape(job["message"])
+                ))
+            else:
+                filters = {key: q.get(key, [""])[0] for key in ("room", "hero", "period", "date_from", "date_to", "unit", "stake", "matrix")}
+                self.reply("", 303, build_url("/", msg=job["message"], **filters))
         else:
             unit = q.get("unit", ["$"])[0]
             if unit not in ("$", "bb"):
@@ -44,28 +83,22 @@ class TrackerHandler(BaseHTTPRequestHandler):
             self.reply(dashboard_view(q.get("msg", [""])[0], unit, period, room, hero, stake, matrix, date_from, date_to))
 
     def do_POST(self):
-        t0 = time.time()
+        if urlparse(self.path).path != "/import":
+            self.reply("", 404)
+            return
         data = parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode("utf-8"))
         action = data.get("action", ["import"])[0]
-        room = data.get("room", [""])[0]
-        hero = data.get("hero", [""])[0]
-        period = data.get("period", ["24h"])[0]
-        date_from = data.get("date_from", [""])[0]
-        date_to = data.get("date_to", [""])[0]
-        if action == "recalc_ev":
-            cand, upd = recalculate_ev_only()
-            msg = "Пересчёт EV завершён (%d/%d all-in) за %.2f сек" % (upd, cand, time.time() - t0)
-        else:
-            path = data.get("path", ["hands"])[0]
-            if not os.path.isabs(os.path.expanduser(path)):
+        if action not in ("import", "recalc_ev"):
+            self.reply("", 400)
+            return
+        if not job["active"]:
+            path = os.path.expanduser(data.get("path", ["hands"])[0].strip().strip('"'))
+            if not os.path.isabs(path):
                 path = os.path.join(HERE, path)
-            files, seen, new = import_path(path)
-            msg = (
-                ("Файлов: %d, раздач проверено: %d, новых: %d (за %.2f сек)" % (files, seen, new, time.time() - t0))
-                if files
-                else "Файлы .txt по этому пути не найдены"
-            )
-        self.reply("", 303, build_url("/", msg=msg, room=room, hero=hero, period=period, date_from=date_from, date_to=date_to))
+            job.update(active=True, message="Подготовка…")
+            Thread(target=run_job, args=(action, path), daemon=True).start()
+        filters = {key: data.get(key, [""])[0] for key in ("room", "hero", "period", "date_from", "date_to", "unit", "stake", "matrix")}
+        self.reply("", 303, build_url("/progress", **filters))
 
 def run_server():
     HTTPServer(("127.0.0.1", PORT), TrackerHandler).serve_forever()

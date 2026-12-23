@@ -55,15 +55,17 @@ def parse_ggpoker_hand(t, calculate_ev=True):
         if seat_match:
             seats[int(seat_match.group(1))] = seat_match.group(2)
     hero_seat = next((k for k, v in seats.items() if v == "Hero"), None)
-    if hero_seat is None:
+    if hero_seat is None or len(seats) < 2:
         return None
     button = int(tm.group(2))
+    if button not in seats:
+        return None
     pos = positions(list(seats), button)[hero_seat]
     cards_match = re.search(r"Dealt to Hero \[(.+?)\]", t)
     cards = cards_match.group(1) if cards_match else ""
 
     inv = commit = coll = unc = 0.0
-    pre, raises, folded, decided = True, 0, False, False
+    pre, raises, folded = True, 0, False
     vpip = pfr = tb = tbo = f3 = f3o = flop = 0
     my_raise, shows = None, 0
     preflop_aggressor = None
@@ -86,7 +88,7 @@ def parse_ggpoker_hand(t, calculate_ev=True):
         if hero_seat not in post_order:
             return False
         hi = post_order.index(hero_seat)
-        return any(seat in active and seat != hero_seat for seat in post_order[hi + 1 :])
+        return not any(seat in active for seat in post_order[hi + 1 :])
 
     for line in lines:
         if line.startswith("*** SUMMARY"):
@@ -136,12 +138,11 @@ def parse_ggpoker_hand(t, calculate_ev=True):
             elif act == "raises":
                 inv += to - commit
                 commit = to
-            if pre and act in ("folds", "calls", "raises") and my_raise == 2 and raises > my_raise and not f3o:
+            if pre and act in ("folds", "calls", "raises") and my_raise == 1 and raises == 2:
                 f3o = 1
                 f3 = 1 if act == "folds" else 0
-            if pre and act in ("folds", "calls", "raises") and not decided:
-                decided = True
-                tbo = 1 if raises == 1 else 0
+            if pre and act in ("folds", "calls", "raises") and raises == 1 and my_raise is None:
+                tbo = 1
             if pre and act in ("calls", "raises"):
                 vpip = 1
             if pre and act == "raises":

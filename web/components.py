@@ -6,6 +6,10 @@ from web.layout import build_url, cls
 
 def stat_row(label_html, s, row_cls=""):
     tr_attr = (" class='%s'" % row_cls) if row_cls else ""
+    def frequency(key):
+        hits, opportunities = s["frequency_counts"][key]
+        return "%.1f%% (%d/%d)" % (s[key], hits, opportunities) if opportunities else "—"
+
     cells = [
         label_html,
         str(s["n"]),
@@ -15,17 +19,9 @@ def stat_row(label_html, s, row_cls=""):
         "<span class='%s'>%+.1f</span>" % (cls(s["ev_bb100"]), s["ev_bb100"]),
         "<span class='pos'>%.2f</span>" % s["rake"],
         "<span class='pos'>%.2f</span>" % s["rake_bb100"],
-        "%.1f%%" % s["vpip"],
-        "%.1f%%" % s["pfr"],
-        "%.1f%%" % s["tb"],
-        "%.1f%%" % s["f3"],
-        "%.1f%%" % s["cbf_ip"],
-        "%.1f%%" % s["cbf_oop"],
-        "%.1f%%" % s["cbt_ip"],
-        "%.1f%%" % s["cbt_oop"],
-        "%.1f%%" % s["wtsd"],
-        "%.1f%%" % s["wwsf"],
-        "%.1f%%" % s["wsd"],
+        *(frequency(key) for key in (
+            "vpip", "pfr", "tb", "f3", "cbf_ip", "cbf_oop", "cbt_ip", "cbt_oop", "wtsd", "wwsf", "wsd"
+        )),
     ]
     return "<tr%s>" % tr_attr + "".join("<td>%s</td>" % x for x in cells) + "</tr>"
 
