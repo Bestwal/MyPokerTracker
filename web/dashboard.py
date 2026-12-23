@@ -22,7 +22,7 @@ def dashboard_view(msg, unit="$", period="24h", room="", hero="", stake="", matr
     out = [
         "<div class=msg>%s</div>" % html.escape(msg) if msg else "",
         controls,
-        "<form method=post action=/import>"
+        "<form class='import-bar' method=post action=/import>"    
         "<input type=hidden name=room value='%s'>"
         "<input type=hidden name=hero value='%s'>"
         "<input type=hidden name=period value='%s'>"
@@ -161,4 +161,5 @@ def dashboard_view(msg, unit="$", period="24h", room="", hero="", stake="", matr
             f_stat["nsd_bb1000"],
         )
     )
-    return render_page("".join(out), room=room, hero=hero)
+    return render_page("".join(out), room=room, hero=hero, active_tab="stats")
+
