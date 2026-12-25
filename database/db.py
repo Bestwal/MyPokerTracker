@@ -4,7 +4,8 @@ import glob
 import os
 import re
 import sqlite3
-from config import DB_PATH, HAND_KEYS, PERIODS
+import zipfile
+from config import DB_PATH, HAND_KEYS, ORDER, PERIODS
 from core.allin_ev import ALLIN_RE
 from core.poker_math import money
 from rooms.ggpoker import extract_hand_id, extract_opp_cards, extract_total_rake, parse_ggpoker_hand
@@ -183,7 +184,18 @@ def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", d
         where.append("ts >= ?")
         params.append(start.strftime("%Y/%m/%d %H:%M:%S"))
 
-    sort_column = {"pot": "COALESCE(pot, 0)", "net": "COALESCE(net, 0)", "ev": "ev_net"}.get(sort_by)
+    pos_case = "CASE pos " + " ".join(
+        f"WHEN '{p}' THEN {idx}" for idx, p in enumerate(ORDER)
+    ) + f" ELSE {len(ORDER)} END"
+
+    sort_column = {
+        "pot": "COALESCE(pot, 0)",
+        "net": "COALESCE(net, 0)",
+        "ev": "ev_net",
+        "stake": "COALESCE(bb, 0)",
+        "pos": pos_case,
+    }.get(sort_by)
+
     ordering = [f"ts {order}", f"id {order}"]
     if sort_column:
         ordering.insert(0, f"{sort_column} {order}")
@@ -222,9 +234,41 @@ def recalculate_derived(progress=None):
         return len(updates), unavailable
 
 
+def _iter_hand_texts(path):
+    """Возвращает (source_name, text) для всех .txt файлов и вложенных .zip архивов."""
+    if os.path.isfile(path):
+        targets = [path]
+    else:
+        targets = (
+            glob.glob(os.path.join(path, "**", "*.txt"), recursive=True)
+            + glob.glob(os.path.join(path, "**", "*.zip"), recursive=True)
+        )
+
+    for target in targets:
+        if target.lower().endswith(".zip"):
+            try:
+                with zipfile.ZipFile(target, "r") as zf:
+                    for inner in zf.namelist():
+                        if inner.lower().endswith(".txt") and not inner.endswith("/"):
+                            try:
+                                raw_bytes = zf.read(inner)
+                                txt = raw_bytes.decode("utf-8-sig", errors="replace")
+                                yield f"{os.path.basename(target)}:{inner}", txt
+                            except Exception:
+                                yield f"{os.path.basename(target)}:{inner}", None
+            except (OSError, zipfile.BadZipFile):
+                yield target, None
+        else:
+            try:
+                with open(target, encoding="utf-8-sig") as fp:
+                    yield target, fp.read()
+            except (OSError, UnicodeError):
+                yield target, None
+
+
 def import_path(path, progress=None):
     path = os.path.abspath(os.path.expanduser(path.strip().strip('"')))
-    files = [path] if os.path.isfile(path) else glob.glob(os.path.join(path, "**", "*.txt"), recursive=True)
+    sources = list(_iter_hand_texts(path))
     with closing(connect_db()) as c:
         existing_ids = {r[0] for r in c.execute("SELECT id FROM hands").fetchall()}
         seen = new = duplicates = rejected = unreadable = 0
@@ -232,13 +276,10 @@ def import_path(path, progress=None):
         cols = HAND_KEYS + ["opp_cards", "rake_v2", "derived_version", "allin_marked"]
         sql = "INSERT OR IGNORE INTO hands (" + ",".join(cols) + ") VALUES (%s)" % ",".join("?" * len(cols))
 
-        for index, f in enumerate(files, 1):
+        for index, (_, txt) in enumerate(sources, 1):
             if progress:
-                progress(f"Импорт файлов: {index:,}/{len(files):,}")
-            try:
-                with open(f, encoding="utf-8-sig") as fp:
-                    txt = fp.read()
-            except (OSError, UnicodeError):
+                progress(f"Импорт файлов: {index:,}/{len(sources):,}")
+            if txt is None:
                 unreadable += 1
                 continue
             for part in re.split(r"(?m)^(?=Poker Hand #)", txt):
@@ -264,4 +305,4 @@ def import_path(path, progress=None):
         if batch:
             new += c.executemany(sql, batch).rowcount
         c.commit()
-        return len(files), seen, new, duplicates, rejected, unreadable
+        return len(sources), seen, new, duplicates, rejected, unreadable

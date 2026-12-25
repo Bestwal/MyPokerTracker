@@ -1,5 +1,6 @@
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import html
+import json
 import logging
 import os
 from threading import Thread
@@ -13,6 +14,31 @@ from web.layout import build_url, render_page
 from web.sessions_page import sessions_view
 
 job = {"active": False, "message": ""}
+
+
+def _open_file_dialog():
+    """Открывает стандартное окно Windows для выбора .zip архива или .txt файла с раздачами."""
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        selected = filedialog.askopenfilename(
+            title="Выберите .zip архив из PokerCraft или .txt файл с раздачами",
+            initialdir=os.path.join(os.path.expanduser("~"), "Downloads"),
+            filetypes=[
+                ("Архивы и раздачи (*.zip, *.txt)", "*.zip *.txt"),
+                ("ZIP-архивы (*.zip)", "*.zip"),
+                ("Текстовые файлы (*.txt)", "*.txt"),
+                ("Все файлы (*.*)", "*.*"),
+            ],
+        )
+        root.destroy()
+        return selected or ""
+    except Exception:
+        logging.exception("Не удалось открыть диалог выбора файла")
+        return ""
 
 
 def run_job(action, path):
@@ -29,7 +55,7 @@ def run_job(action, path):
             message = (
                 f"Файлов: {files:,} · раздач: {seen:,} · новых: {new:,} · "
                 f"дубликатов: {duplicates:,} · отклонено: {rejected:,} · файлов с ошибкой чтения: {unreadable:,}"
-                if files else "Файлы .txt по этому пути не найдены"
+                if files else "Файлы .txt или .zip по этому пути не найдены"
             )
         progress(f"{message} ({time.monotonic() - start:.2f} сек)")
     except Exception:
@@ -43,18 +69,24 @@ class TrackerHandler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def reply(self, body, code=200, loc=None):
+    def reply(self, body, code=200, loc=None, content_type="text/html; charset=utf-8"):
         self.send_response(code)
         if loc:
             self.send_header("Location", loc)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.end_headers()
         self.wfile.write(body.encode("utf-8"))
 
     def do_GET(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
-        if u.path == "/sessions":
+        if u.path == "/pick":
+            chosen = _open_file_dialog()
+            self.reply(
+                json.dumps({"path": chosen}, ensure_ascii=False),
+                content_type="application/json; charset=utf-8",
+            )
+        elif u.path == "/sessions":
             self.reply(sessions_view(q))
         elif u.path == "/hands":
             self.reply(hands_view(q))
@@ -67,7 +99,10 @@ class TrackerHandler(BaseHTTPRequestHandler):
                     % html.escape(job["message"])
                 ))
             else:
-                filters = {key: q.get(key, [""])[0] for key in ("room", "hero", "period", "date_from", "date_to", "unit", "stake", "matrix")}
+                filters = {
+                    key: q.get(key, [""])[0]
+                    for key in ("room", "hero", "period", "date_from", "date_to", "unit", "stake", "matrix", "sort", "dir")
+                }
                 self.reply("", 303, build_url("/", msg=job["message"], **filters))
         else:
             unit = q.get("unit", ["$"])[0]
@@ -80,7 +115,14 @@ class TrackerHandler(BaseHTTPRequestHandler):
             matrix = q.get("matrix", [""])[0]
             date_from = q.get("date_from", [""])[0]
             date_to = q.get("date_to", [""])[0]
-            self.reply(dashboard_view(q.get("msg", [""])[0], unit, period, room, hero, stake, matrix, date_from, date_to))
+            sort_by = q.get("sort", ["stake"])[0]
+            sort_dir = q.get("dir", ["desc"])[0]
+            self.reply(
+                dashboard_view(
+                    q.get("msg", [""])[0], unit, period, room, hero, stake, matrix,
+                    date_from, date_to, sort_by=sort_by, sort_dir=sort_dir
+                )
+            )
 
     def do_POST(self):
         if urlparse(self.path).path != "/import":
@@ -97,8 +139,12 @@ class TrackerHandler(BaseHTTPRequestHandler):
                 path = os.path.join(HERE, path)
             job.update(active=True, message="Подготовка…")
             Thread(target=run_job, args=(action, path), daemon=True).start()
-        filters = {key: data.get(key, [""])[0] for key in ("room", "hero", "period", "date_from", "date_to", "unit", "stake", "matrix")}
+        filters = {
+            key: data.get(key, [""])[0]
+            for key in ("room", "hero", "period", "date_from", "date_to", "unit", "stake", "matrix", "sort", "dir")
+        }
         self.reply("", 303, build_url("/progress", **filters))
+
 
 def run_server():
     HTTPServer(("127.0.0.1", PORT), TrackerHandler).serve_forever()
