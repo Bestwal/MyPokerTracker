@@ -47,6 +47,9 @@ def sessions_view(q):
             room=room,
             hero=hero,
             active_tab="sessions",
+            period=period,
+            date_from=date_from,
+            date_to=date_to,
         )
 
     thead = (
@@ -162,4 +165,7 @@ def sessions_view(q):
         room=room,
         hero=hero,
         active_tab="sessions",
+        period=period,
+        date_from=date_from,
+        date_to=date_to,
     )

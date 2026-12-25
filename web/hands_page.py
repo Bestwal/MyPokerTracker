@@ -274,6 +274,9 @@ def hands_view(q, current_id=None):
         room=room,
         hero=hero,
         active_tab="hands",
+        period=period,
+        date_from=date_from,
+        date_to=date_to,
     )
 
 def hand_view(hid, back_url="/hands"):
@@ -296,4 +299,7 @@ def hand_view(hid, back_url="/hands"):
         room=r["room"] or "",
         hero=r["hero"] or "",
         active_tab="hands",
+        period=back_filters.get("period", [""])[0],
+        date_from=back_filters.get("date_from", [""])[0],
+        date_to=back_filters.get("date_to", [""])[0],
     )

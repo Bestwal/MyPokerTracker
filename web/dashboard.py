@@ -102,7 +102,10 @@ async function pickArchiveFile(btn) {
     total = calculate_stats(all_rows)
     if not total:
         out.append("<p>За выбранный период и профиль раздач нет. Выберите другой период/профиль или импортируйте историю.</p>")
-        return render_page("".join(out), room=room, hero=hero, active_tab="stats")
+        return render_page(
+            "".join(out), room=room, hero=hero, active_tab="stats",
+            period=period, date_from=date_from, date_to=date_to
+        )
 
     by_stake = defaultdict(list)
     for r in all_rows:
@@ -268,4 +271,7 @@ async function pickArchiveFile(btn) {
             f_stat["nsd_bb1000"],
         )
     )
-    return render_page("".join(out), room=room, hero=hero, active_tab="stats")
+    return render_page(
+        "".join(out), room=room, hero=hero, active_tab="stats",
+        period=period, date_from=date_from, date_to=date_to
+    )
