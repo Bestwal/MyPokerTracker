@@ -122,20 +122,28 @@ function renderPokerCraftCanvas() {
   lastStep.players.forEach(p => { finalPlayers[p.name] = p; });
 
   const cols = [
-    { key: 'Blinds', title: 'Блайнды (анте)', pot: null, cards: [], items: [] },
+    { key: 'Blinds', title: 'Блайнды (Анте)', pot: null, cards: [], items: [] },
     { key: 'Preflop', title: 'Префлоп', pot: 0, cards: [], items: [] },
     { key: 'Flop', title: 'Флоп', pot: null, cards: [], items: [] },
     { key: 'Turn', title: 'Тёрн', pot: null, cards: [], items: [] },
     { key: 'River', title: 'Ривер', pot: null, cards: [], items: [] },
   ];
   const colMap = { Blinds: cols[0], Preflop: cols[1], Flop: cols[2], Turn: cols[3], River: cols[4] };
-  const winners = [];
+  const winnersMap = {};
 
+  firstStep.players.forEach(p => {
+    if (p.last_action && /^(SB|BB|МБ|ББ|Блайнд|Анте|Страддл)/i.test(p.last_action.trim())) {
+      colMap.Blinds.items.push({ actor: p.name, text: p.last_action.trim() });
+      colMap.Preflop.pot = firstStep.pot;
+    }
+  });
+
+  let preflopActionStarted = false;
   for (let i = 1; i < DATA.steps.length; i++) {
     const st = DATA.steps[i];
     const prev = DATA.steps[i - 1];
     const pObj = st.actor ? st.players.find(x => x.name === st.actor) : null;
-    const actTxt = pObj ? (pObj.last_action || '') : '';
+    const actTxt = (pObj ? (pObj.last_action || '') : '').trim();
 
     if (st.street === 'Flop' && prev.street !== 'Flop') {
       colMap.Flop.pot = prev.pot;
@@ -149,31 +157,81 @@ function renderPokerCraftCanvas() {
     }
 
     if (!st.actor) continue;
-    if (/забирает/i.test(st.desc)) {
+    if (/забирает|выигрывает/i.test(st.desc)) {
       const m = st.desc.match(/\$([\d.,]+)/);
-      winners.push({ name: st.actor, amount: m ? parseFloat(m[1]) : (finalPlayers[st.actor]?.won || 0) });
+      const amt = m ? parseFloat(m[1].replace(',', '')) : (finalPlayers[st.actor]?.won || 0);
+      winnersMap[st.actor] = (winnersMap[st.actor] || 0) + amt;
       continue;
     }
     if (/показывает|Возврат/i.test(st.desc)) continue;
 
-    if (st.street === 'Preflop' && (/блайнд|анте/i.test(st.desc) || /^(SB|BB|Блайнд|Анте)\b/i.test(actTxt))) {
-      colMap.Blinds.items.push({ actor: st.actor, text: actTxt });
-      colMap.Preflop.pot = st.pot;
-    } else if (colMap[st.street]) {
+    if (st.street === 'Preflop') {
+      if (/^(Фолд|Колл|Рейз|Чек|Бет|Лимп|All-in)/i.test(actTxt)) {
+        preflopActionStarted = true;
+      }
+      if (!preflopActionStarted && actTxt) {
+        colMap.Blinds.items.push({ actor: st.actor, text: actTxt });
+        colMap.Preflop.pot = st.pot;
+        continue;
+      }
+    }
+
+    if (colMap[st.street] && actTxt) {
       colMap[st.street].items.push({ actor: st.actor, text: actTxt });
     }
   }
 
+  const winners = Object.entries(winnersMap).map(([name, amount]) => ({ name, amount }));
   const allBoards = (lastStep.boards || []).filter(b => b && b.length > 0);
   const isMulti = allBoards.length > 1;
   const showdownPlayers = lastStep.players.filter(p => !p.folded && p.cards && p.cards.length === 2);
-  const maxItems = Math.max(1, ...cols.map(c => c.items.length));
+
+  let lastActiveColIdx = 1;
+  for (let c = 4; c >= 1; c--) {
+    if (cols[c].items.length > 0 || cols[c].cards.length > 0) {
+      lastActiveColIdx = c;
+      break;
+    }
+  }
+
+  const resultCards = [];
+  const winNames = new Set(winners.map(w => w.name));
+  winners.forEach(w => {
+    const fp = finalPlayers[w.name] || pMap[w.name] || {};
+    resultCards.push({
+      name: w.name,
+      pos: fp.pos || '',
+      winAmount: w.amount,
+      cards: (fp.cards && fp.cards.length === 2) ? fp.cards : [],
+    });
+  });
+  showdownPlayers.forEach(sp => {
+    if (!winNames.has(sp.name)) {
+      resultCards.push({
+        name: sp.name,
+        pos: sp.pos || '',
+        winAmount: 0,
+        cards: sp.cards,
+      });
+    }
+  });
+
   const rowH = 52;
-  const headerH = isMulti ? (356 + (allBoards.length - 1) * 28) : 365;
+  const resCardH = 74;
+  const resGap = 6;
+  const colHeights = cols.map((c, idx) => {
+    let h = c.items.length * rowH;
+    if (idx === lastActiveColIdx && resultCards.length > 0) {
+      h += 10 + resultCards.length * (resCardH + resGap);
+    }
+    return h;
+  });
+
+  const bodyH = Math.max(160, ...colHeights) + 14;
+  const headerH = isMulti ? (362 + (allBoards.length - 1) * 28) : 372;
   const colHeadH = 78;
-  const bottomH = 96 + Math.max(0, showdownPlayers.length - 1) * 34;
   const W = 900;
-  const H = headerH + colHeadH + maxItems * rowH + bottomH;
+  const H = headerH + colHeadH + bodyH;
   const scale = 1.5;
 
   const canvas = document.createElement('canvas');
@@ -207,7 +265,7 @@ function renderPokerCraftCanvas() {
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  // Лимит и дата в левом верхнем углу
+  // Лимит и дата
   ctx.fillStyle = '#cbd5e1';
   ctx.font = '700 13px -apple-system, Segoe UI, sans-serif';
   ctx.textAlign = 'left';
@@ -225,9 +283,9 @@ function renderPokerCraftCanvas() {
   const boardCenterY = tblY + tblH * 0.53;
   const firstBoardY = boardCenterY - totalBoardsH / 2;
 
-  // Плашка банка строго над бордом
+  // Общий банк над бордом
   const totalWon = winners.reduce((s, w) => s + w.amount, 0) || lastStep.pot;
-  const potBoxW = 140;
+  const potBoxW = 142;
   const potY = firstBoardY - 30;
   _rRect(ctx, W / 2 - potBoxW / 2, potY, potBoxW, 23, 11.5);
   ctx.fillStyle = 'rgba(10,16,13,0.85)';
@@ -272,10 +330,9 @@ function renderPokerCraftCanvas() {
     });
   }
 
-  // Рассадка игроков вокруг стола
+  // Рассадка игроков
   const nPlayers = firstStep.players.length;
   const coords = LAYOUTS[nPlayers] || LAYOUTS[6];
-  const winNames = new Set(winners.map(w => w.name));
 
   firstStep.players.forEach((pInit, idx) => {
     const pEnd = finalPlayers[pInit.name] || pInit;
@@ -283,8 +340,14 @@ function renderPokerCraftCanvas() {
     const sx = (xp / 100) * W;
     const sy = (yp / 100) * headerH;
     const isHero = pInit.name === 'Hero';
-    const isWin = winNames.has(pInit.name);
+    const winAmt = winnersMap[pInit.name] || 0;
+    const isWin = winAmt > 0;
+    const isFolded = Boolean(pEnd.folded) && !isWin;
 
+    ctx.save();
+    if (isFolded) ctx.globalAlpha = 0.65;
+
+    // Карты над боксом игрока (полностью открытые, ничем не перекрытые)
     const showCards = pEnd.cards && pEnd.cards.length === 2 && (isHero || pEnd.revealed);
     const cw = 30, ch = 40, cgap = 3;
     const cardsX = sx - (2 * cw + cgap) / 2;
@@ -297,6 +360,7 @@ function renderPokerCraftCanvas() {
       _drawCard(ctx, null, cardsX + cw + cgap, cardsY, cw, ch);
     }
 
+    // Плашка игрока
     const boxW = 136, boxH = 40;
     const bx = sx - boxW / 2;
     const by = sy + 2;
@@ -306,6 +370,17 @@ function renderPokerCraftCanvas() {
     ctx.strokeStyle = isWin ? '#facc15' : (isHero ? '#3ecf8e' : '#475569');
     ctx.lineWidth = isWin || isHero ? 2 : 1.2;
     ctx.stroke();
+
+    // Аккуратный бейдж WIN на правом верхнем углу рамки игрока (не закрывает карты)
+    if (isWin) {
+      _rRect(ctx, bx + boxW - 34, by - 9, 34, 15, 4);
+      ctx.fillStyle = '#facc15';
+      ctx.fill();
+      ctx.fillStyle = '#111827';
+      ctx.font = '900 9.5px -apple-system, Segoe UI, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('WIN', bx + boxW - 17, by - 1);
+    }
 
     const posStr = pInit.pos || '';
     const pBadgeW = posStr.length > 3 ? 42 : 30;
@@ -324,21 +399,13 @@ function renderPokerCraftCanvas() {
     ctx.textAlign = 'left';
     ctx.fillText(shortNm, bx + 9 + pBadgeW, by + 13);
 
-    ctx.fillStyle = '#ffffff';
+    const endStack = (pEnd.stack !== undefined && pEnd.stack !== null) ? pEnd.stack : pInit.stack;
+    ctx.fillStyle = endStack <= 0.001 ? '#94a3b8' : '#ffffff';
     ctx.font = '700 12px -apple-system, Segoe UI, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('$' + pInit.stack.toFixed(2), sx, by + 30);
+    ctx.fillText('$' + endStack.toFixed(2), sx, by + 30);
 
-    if (isWin) {
-      _rRect(ctx, bx + boxW - 34, by - 9, 34, 15, 4);
-      ctx.fillStyle = '#facc15';
-      ctx.fill();
-      ctx.fillStyle = '#111827';
-      ctx.font = '900 9.5px -apple-system, Segoe UI, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('WIN', bx + boxW - 17, by - 1);
-    }
-
+    // Фишка дилера D
     if (pInit.is_btn) {
       const dx = xp < 50 ? bx + boxW + 12 : bx - 12;
       const dy = by + boxH / 2;
@@ -354,6 +421,26 @@ function renderPokerCraftCanvas() {
       ctx.textAlign = 'center';
       ctx.fillText('D', dx, dy + 0.5);
     }
+
+    ctx.restore();
+
+    // Фишки выигрыша на сукне стола перед победителем
+    if (isWin) {
+      const chipX = sx + (W / 2 - sx) * 0.36;
+      const chipY = sy + (tblY + tblH / 2 - sy) * 0.44;
+      const wLabel = '$' + winAmt.toFixed(2);
+      const wBoxW = Math.max(66, wLabel.length * 8 + 18);
+      _rRect(ctx, chipX - wBoxW / 2, chipY - 10, wBoxW, 20, 10);
+      ctx.fillStyle = 'rgba(10, 16, 13, 0.88)';
+      ctx.fill();
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.fillStyle = '#fef08a';
+      ctx.font = '800 11.5px -apple-system, Segoe UI, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(wLabel, chipX, chipY + 0.5);
+    }
   });
 
   // 5 колонок улиц
@@ -363,6 +450,7 @@ function renderPokerCraftCanvas() {
     ctx.fillStyle = idx % 2 === 0 ? '#1e2026' : '#23262e';
     ctx.fillRect(cx, headerH, colW, H - headerH);
 
+    // Шапка колонки
     ctx.fillStyle = '#14161a';
     ctx.fillRect(cx, headerH, colW, colHeadH);
     ctx.strokeStyle = '#2e323b';
@@ -392,8 +480,10 @@ function renderPokerCraftCanvas() {
       });
     }
 
-    col.items.forEach((it, rIdx) => {
-      const iy = headerH + colHeadH + 8 + rIdx * rowH;
+    // Действия внутри колонки
+    let curY = headerH + colHeadH + 8;
+    col.items.forEach(it => {
+      const iy = curY;
       const pl = pMap[it.actor] || { pos: '' };
       const isHero = it.actor === 'Hero';
       const label = dispName(it.actor);
@@ -435,43 +525,62 @@ function renderPokerCraftCanvas() {
         ctx.textAlign = 'center';
         ctx.fillText(it.text, cx + 18 + (colW - 26) / 2, iy + 33);
       }
+      curY += rowH;
     });
+
+    // Блок выигрыша и карт шоудауна прямо в конце последней активной колонки
+    if (idx === lastActiveColIdx && resultCards.length > 0) {
+      curY += 6;
+      resultCards.forEach(rc => {
+        const cardX = cx + 8;
+        const cardW = colW - 16;
+        const isW = rc.winAmount > 0;
+        _rRect(ctx, cardX, curY, cardW, resCardH, 7);
+        ctx.fillStyle = isW ? '#2c2514' : '#181b21';
+        ctx.fill();
+        ctx.strokeStyle = isW ? '#d97706' : '#334155';
+        ctx.lineWidth = isW ? 1.4 : 1;
+        ctx.stroke();
+
+        const pBadgeW = 30;
+        _rRect(ctx, cardX + 6, curY + 6, pBadgeW, 15, 3);
+        ctx.fillStyle = _posColor(rc.pos);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '800 9px -apple-system, Segoe UI, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(rc.pos || '—', cardX + 6 + pBadgeW / 2, curY + 14);
+
+        const nm = dispName(rc.name);
+        const shortNm = nm.length > 13 ? nm.slice(0, 12) + '…' : nm;
+        ctx.fillStyle = rc.name === 'Hero' ? '#fde047' : '#f1f5f9';
+        ctx.font = '700 11px -apple-system, Segoe UI, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(shortNm, cardX + 10 + pBadgeW, curY + 14);
+
+        _rRect(ctx, cardX + 6, curY + 24, cardW - 12, 18, 4);
+        ctx.fillStyle = isW ? '#92400e' : '#334155';
+        ctx.fill();
+        ctx.fillStyle = isW ? '#fef08a' : '#cbd5e1';
+        ctx.font = '800 10.5px -apple-system, Segoe UI, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          isW ? ('Выигрыш $' + rc.winAmount.toFixed(2)) : 'Шоудаун',
+          cardX + cardW / 2,
+          curY + 33.5
+        );
+
+        if (rc.cards && rc.cards.length === 2) {
+          const mw = 21, mh = 26, mgap = 4;
+          const sx = cardX + (cardW - (2 * mw + mgap)) / 2;
+          _drawCard(ctx, rc.cards[0], sx, curY + 45, mw, mh);
+          _drawCard(ctx, rc.cards[1], sx + mw + mgap, curY + 45, mw, mh);
+        }
+
+        curY += resCardH + resGap;
+      });
+    }
   });
-
-  // Нижний блок шоудауна и победы
-  const footY = headerH + colHeadH + maxItems * rowH + 8;
-  ctx.strokeStyle = '#2e323b';
-  ctx.beginPath();
-  ctx.moveTo(0, footY);
-  ctx.lineTo(W, footY);
-  ctx.stroke();
-
-  let sy = footY + 10;
-  showdownPlayers.forEach(sp => {
-    const sx = W - 210;
-    _drawCard(ctx, sp.cards[0], sx, sy, 22, 28);
-    _drawCard(ctx, sp.cards[1], sx + 25, sy, 22, 28);
-    ctx.textAlign = 'left';
-    ctx.fillStyle = sp.name === 'Hero' ? '#fde047' : '#e2e8f0';
-    ctx.font = '700 12px -apple-system, Segoe UI, sans-serif';
-    ctx.fillText(dispName(sp.name) + ' [' + (sp.pos || '') + ']', sx + 54, sy + 14);
-    sy += 34;
-  });
-
-  if (winners.length > 0) {
-    const winTxt = winners.map(w => dispName(w.name) + ': +$' + w.amount.toFixed(2)).join(' | ');
-    const boxW = Math.min(460, Math.max(240, winTxt.length * 9 + 40));
-    _rRect(ctx, 18, footY + 16, boxW, 48, 8);
-    ctx.fillStyle = '#f8fafc';
-    ctx.fill();
-    ctx.fillStyle = '#0f172a';
-    ctx.textAlign = 'center';
-    ctx.font = '800 13px -apple-system, Segoe UI, sans-serif';
-    ctx.fillText('ПОБЕДА', 18 + boxW / 2, footY + 31);
-    ctx.fillStyle = '#15803d';
-    ctx.font = '800 14px -apple-system, Segoe UI, sans-serif';
-    ctx.fillText(winTxt, 18 + boxW / 2, footY + 50);
-  }
 
   return canvas;
 }
