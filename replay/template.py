@@ -76,7 +76,7 @@ REPLAYER_TEMPLATE = """
   <div style="display:flex;gap:8px;flex-wrap:wrap">
     <button type="button" class="sec" id="rp-alias-btn" onclick="toggleAliases()">Имена: Братва</button>
     <button type="button" class="sec" id="rp-unit-btn" onclick="toggleUnit()">Валюта: $</button>
-    <button type="button" class="sec" onclick="copyRawHand(this)">Скопировать раздачу</button>
+    <button type="button" onclick="openShareModal()">🖼 Картинка (PokerCraft)</button>
   </div>
 </div>
 
@@ -91,9 +91,9 @@ REPLAYER_TEMPLATE = """
 <div class="rp-status" id="rp-status"></div>
 <div class="rp-controls">
   <button type="button" class="sec" onclick="goStep(0)" title="В начало">|◀</button>
-  <button type="button" onclick="goStep(curStep - 1)" title="Назад (стрелка влево)">◀ Шаг</button>
+  <button type="button" class="sec" onclick="goStep(curStep - 1)" title="Назад (стрелка влево)">◀ Шаг</button>
   <span id="rp-counter" class="mut" style="min-width:75px;text-align:center">1 / 1</span>
-  <button type="button" onclick="goStep(curStep + 1)" title="Вперёд (стрелка вправо)">Шаг ▶</button>
+  <button type="button" class="sec" onclick="goStep(curStep + 1)" title="Вперёд (стрелка вправо)">Шаг ▶</button>
   <button type="button" class="sec" onclick="goStep(DATA.steps.length - 1)" title="В конец">▶|</button>
 </div>
 
@@ -185,14 +185,6 @@ function toggleUnit() {
   unitMode = unitMode === 'usd' ? 'bb' : 'usd';
   document.getElementById('rp-unit-btn').textContent = 'Валюта: ' + (unitMode === 'usd' ? '$' : 'bb');
   render();
-}
-
-function copyRawHand(btn) {
-  navigator.clipboard.writeText(DATA.raw).then(() => {
-    const old = btn.textContent;
-    btn.textContent = 'Скопировано!';
-    setTimeout(() => btn.textContent = old, 1500);
-  });
 }
 
 function cardHtml(code, hidden, extraCls) {
