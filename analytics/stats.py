@@ -1,3 +1,63 @@
+def stats_from_grouped_rows(g_rows):
+    if not g_rows:
+        return None
+    n = sum(r[5] for r in g_rows)
+    if not n:
+        return None
+
+    net_sum = sum(r[6] for r in g_rows)
+    ev_diff = sum(r[7] for r in g_rows)
+    rake_sum = sum(r[8] for r in g_rows)
+    bb_net = sum(r[9] for r in g_rows)
+    bb_ev = sum(r[10] for r in g_rows)
+    bb_rake = sum(r[11] for r in g_rows)
+    bb_sd = sum(r[12] for r in g_rows)
+    bb_nsd = sum(r[13] for r in g_rows)
+
+    vpip = sum(r[14] for r in g_rows)
+    pfr = sum(r[15] for r in g_rows)
+    tb = sum(r[16] for r in g_rows)
+    tbo = sum(r[17] for r in g_rows)
+    f3 = sum(r[18] for r in g_rows)
+    f3o = sum(r[19] for r in g_rows)
+    flop = sum(r[20] for r in g_rows)
+    sd = sum(r[21] for r in g_rows)
+    won_flop = sum(r[22] for r in g_rows)
+    won_sd = sum(r[23] for r in g_rows)
+    cbf_ip = sum(r[24] for r in g_rows)
+    cbf_ip_o = sum(r[25] for r in g_rows)
+    cbf_oop = sum(r[26] for r in g_rows)
+    cbf_oop_o = sum(r[27] for r in g_rows)
+    cbt_ip = sum(r[28] for r in g_rows)
+    cbt_ip_o = sum(r[29] for r in g_rows)
+    cbt_oop = sum(r[30] for r in g_rows)
+    cbt_oop_o = sum(r[31] for r in g_rows)
+
+    pc = lambda a, b: 100.0 * a / b if b else 0.0
+    frequency_counts = {
+        "vpip": (vpip, n), "pfr": (pfr, n),
+        "tb": (tb, tbo), "f3": (f3, f3o),
+        "cbf_ip": (cbf_ip, cbf_ip_o), "cbf_oop": (cbf_oop, cbf_oop_o),
+        "cbt_ip": (cbt_ip, cbt_ip_o), "cbt_oop": (cbt_oop, cbt_oop_o),
+        "wtsd": (sd, flop), "wwsf": (won_flop, flop), "wsd": (won_sd, sd),
+    }
+    return dict(
+        frequency_counts=frequency_counts,
+        n=n,
+        net=net_sum,
+        profit_ev=net_sum + ev_diff,
+        rake=rake_sum,
+        rake_bb100=bb_rake / n * 100.0,
+        bb100=bb_net / n * 100.0,
+        ev_bb100=bb_ev / n * 100.0,
+        vpip=pc(vpip, n), pfr=pc(pfr, n), tb=pc(tb, tbo), f3=pc(f3, f3o),
+        cbf_ip=pc(cbf_ip, cbf_ip_o), cbf_oop=pc(cbf_oop, cbf_oop_o),
+        cbt_ip=pc(cbt_ip, cbt_ip_o), cbt_oop=pc(cbt_oop, cbt_oop_o),
+        wtsd=pc(sd, flop), wwsf=pc(won_flop, flop), wsd=pc(won_sd, sd),
+        sd_bb1000=bb_sd / n * 1000.0,
+        nsd_bb1000=bb_nsd / n * 1000.0,
+    )
+
 def calculate_stats(rows):
     n = len(rows)
     if not n:
@@ -11,10 +71,6 @@ def calculate_stats(rows):
     cbt_ip = cbt_ip_o = cbt_oop = cbt_oop_o = 0
 
     if is_tuple:
-        # Индексы кортежа из query_dashboard_tuples:
-        # 0:sb, 1:bb, 2:pos, 3:cards, 4:net, 5:vpip, 6:pfr, 7:tb, 8:tbo, 9:f3, 10:f3o,
-        # 11:flop, 12:sd, 13:won, 14:rake, 15:cbf_ip, 16:cbf_ip_o, 17:cbf_oop, 18:cbf_oop_o,
-        # 19:cbt_ip, 20:cbt_ip_o, 21:cbt_oop, 22:cbt_oop_o, 23:ev_net, 24:derived_version, 25:is_rush, 26:is_pk
         for r in rows:
             bb = r[1]
             net = r[4] or 0.0
@@ -107,17 +163,11 @@ def calculate_stats(rows):
 
     pc = lambda a, b: 100.0 * a / b if b else 0.0
     frequency_counts = {
-        "vpip": (vpip, n),
-        "pfr": (pfr, n),
-        "tb": (tb, tbo),
-        "f3": (f3, f3o),
-        "cbf_ip": (cbf_ip, cbf_ip_o),
-        "cbf_oop": (cbf_oop, cbf_oop_o),
-        "cbt_ip": (cbt_ip, cbt_ip_o),
-        "cbt_oop": (cbt_oop, cbt_oop_o),
-        "wtsd": (sd, flop),
-        "wwsf": (won_flop, flop),
-        "wsd": (won_sd, sd),
+        "vpip": (vpip, n), "pfr": (pfr, n),
+        "tb": (tb, tbo), "f3": (f3, f3o),
+        "cbf_ip": (cbf_ip, cbf_ip_o), "cbf_oop": (cbf_oop, cbf_oop_o),
+        "cbt_ip": (cbt_ip, cbt_ip_o), "cbt_oop": (cbt_oop, cbt_oop_o),
+        "wtsd": (sd, flop), "wwsf": (won_flop, flop), "wsd": (won_sd, sd),
     }
     return dict(
         frequency_counts=frequency_counts,
@@ -128,17 +178,10 @@ def calculate_stats(rows):
         rake_bb100=bb_rake / n * 100.0,
         bb100=bb_net / n * 100.0,
         ev_bb100=bb_ev / n * 100.0,
-        vpip=pc(vpip, n),
-        pfr=pc(pfr, n),
-        tb=pc(tb, tbo),
-        f3=pc(f3, f3o),
-        cbf_ip=pc(cbf_ip, cbf_ip_o),
-        cbf_oop=pc(cbf_oop, cbf_oop_o),
-        cbt_ip=pc(cbt_ip, cbt_ip_o),
-        cbt_oop=pc(cbt_oop, cbt_oop_o),
-        wtsd=pc(sd, flop),
-        wwsf=pc(won_flop, flop),
-        wsd=pc(won_sd, sd),
+        vpip=pc(vpip, n), pfr=pc(pfr, n), tb=pc(tb, tbo), f3=pc(f3, f3o),
+        cbf_ip=pc(cbf_ip, cbf_ip_o), cbf_oop=pc(cbf_oop, cbf_oop_o),
+        cbt_ip=pc(cbt_ip, cbt_ip_o), cbt_oop=pc(cbt_oop, cbt_oop_o),
+        wtsd=pc(sd, flop), wwsf=pc(won_flop, flop), wsd=pc(won_sd, sd),
         sd_bb1000=bb_sd / n * 1000.0,
         nsd_bb1000=bb_nsd / n * 1000.0,
     )

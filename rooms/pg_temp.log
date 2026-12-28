@@ -1,0 +1,58 @@
+LOG:  database system was interrupted; last known up at 2024-03-23 15:09:51 GMT
+FATAL:  the database system is starting up
+LOG:  received fast shutdown request
+FATAL:  the database system is shutting down
+LOG:  could not stat file "./pg_hba.conf.bak_mpt": No such file or directory
+LOG:  database system was interrupted; last known up at 2024-03-23 15:09:51 GMT
+LOG:  database system was not properly shut down; automatic recovery in progress
+LOG:  invalid record length at 6F/49FE4B90
+LOG:  redo is not required
+LOG:  MultiXact member wraparound protections are now enabled
+LOG:  database system is ready to accept connections
+LOG:  autovacuum launcher started
+FATAL:  no pg_hba.conf entry for host "::1", user "ACER", database "postgres", SSL off
+LOG:  received fast shutdown request
+LOG:  aborting any active transactions
+LOG:  autovacuum launcher shutting down
+LOG:  shutting down
+LOG:  database system is shut down
+LOG:  database system was shut down at 2026-12-28 00:34:02 GMT
+LOG:  MultiXact member wraparound protections are now enabled
+LOG:  database system is ready to accept connections
+LOG:  autovacuum launcher started
+FATAL:  no pg_hba.conf entry for host "::1", user "ACER", database "postgres", SSL off
+LOG:  received fast shutdown request
+LOG:  aborting any active transactions
+LOG:  autovacuum launcher shutting down
+LOG:  shutting down
+LOG:  database system is shut down
+LOG:  database system was shut down at 2026-12-28 00:35:03 GMT
+LOG:  MultiXact member wraparound protections are now enabled
+LOG:  database system is ready to accept connections
+LOG:  autovacuum launcher started
+FATAL:  no pg_hba.conf entry for host "::1", user "ACER", database "postgres", SSL off
+LOG:  received fast shutdown request
+LOG:  aborting any active transactions
+LOG:  autovacuum launcher shutting down
+LOG:  shutting down
+LOG:  database system is shut down
+LOG:  database system was shut down at 2026-12-28 00:35:18 GMT
+LOG:  MultiXact member wraparound protections are now enabled
+LOG:  database system is ready to accept connections
+LOG:  autovacuum launcher started
+FATAL:  no pg_hba.conf entry for host "::1", user "ACER", database "postgres", SSL off
+LOG:  received fast shutdown request
+LOG:  aborting any active transactions
+LOG:  autovacuum launcher shutting down
+LOG:  shutting down
+LOG:  database system is shut down
+LOG:  database system was shut down at 2026-12-28 00:39:06 GMT
+LOG:  MultiXact member wraparound protections are now enabled
+LOG:  database system is ready to accept connections
+LOG:  autovacuum launcher started
+FATAL:  no pg_hba.conf entry for host "::1", user "ACER", database "postgres", SSL off
+LOG:  received fast shutdown request
+LOG:  aborting any active transactions
+LOG:  autovacuum launcher shutting down
+LOG:  shutting down
+LOG:  database system is shut down

@@ -23,6 +23,19 @@ HERO_ACT_RE = re.compile(
 )
 SPLIT_HANDS_RE = re.compile(r"(?m)^(?=(?:Poker|PokerStars) Hand #|Hand #\d+\s*-)")
 
+_DASH_CACHE = {}
+
+def clear_dashboard_cache():
+    _DASH_CACHE.clear()
+
+def get_dash_cache(key):
+    return _DASH_CACHE.get(key)
+
+def set_dash_cache(key, val):
+    if len(_DASH_CACHE) > 24:
+        _DASH_CACHE.clear()
+    _DASH_CACHE[key] = val
+
 def _parse_any_hand(chunk, calculate_ev=True):
     s = (chunk or "").lstrip()
     if s.startswith("Hand #"):
@@ -163,57 +176,9 @@ def get_profiles(conn):
         heroes = ["Hero"]
     return rooms, heroes
 
-def query_dashboard_tuples(conn, period="24h", room="", hero="", date_from="", date_to=""):
+def _build_period_where(period="24h", room="", hero="", date_from="", date_to="", ts_from="", ts_to=""):
     if period not in dict(PERIODS) and period != "custom":
         period = "24h"
-    cols = (
-        "sb, bb, pos, cards, net, vpip, pfr, tb, tbo, f3, f3o, flop, sd, won, rake, "
-        "cbf_ip, cbf_ip_o, cbf_oop, cbf_oop_o, cbt_ip, cbt_ip_o, cbt_oop, cbt_oop_o, "
-        "ev_net, derived_version, "
-        "(CASE WHEN LOWER(COALESCE(tbl,'')) LIKE '%rush%' OR LOWER(COALESCE(tbl,'')) LIKE '%blitz%' OR UPPER(id) LIKE 'RC%' THEN 1 ELSE 0 END), "
-        "(CASE WHEN UPPER(id) LIKE 'PK_%' THEN 1 ELSE 0 END)"
-    )
-    where, params = [], []
-    if room and room != "ALL":
-        where.append("room = ?")
-        params.append(room)
-    if hero and hero != "ALL":
-        where.append("hero = ?")
-        params.append(hero)
-    if date_from or date_to:
-        if date_from:
-            where.append("ts >= ?")
-            params.append(date_from.replace("-", "/") + " 00:00:00")
-        if date_to:
-            where.append("ts <= ?")
-            params.append(date_to.replace("-", "/") + " 23:59:59")
-    elif period not in ("all", "custom"):
-        now = datetime.now()
-        if period == "24h":
-            start = now - timedelta(hours=24)
-        elif period == "week":
-            start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=now.weekday())
-        else:
-            start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        where.append("ts >= ?")
-        params.append(start.strftime("%Y/%m/%d %H:%M:%S"))
-
-    sql = f"SELECT {cols} FROM hands" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY ts ASC"
-    old_factory = conn.row_factory
-    conn.row_factory = None
-    try:
-        return conn.execute(sql, params).fetchall()
-    finally:
-        conn.row_factory = old_factory
-
-def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", date_to="", ts_from="", ts_to="", sort_by="ts"):
-    if period not in dict(PERIODS) and period != "custom":
-        period = "24h"
-    order = "DESC" if desc else "ASC"
-    cols = (
-        "id, room, hero, ts, tbl, sb, bb, pos, cards, opp_cards, net, pot, vpip, pfr, tb, tbo, f3, f3o, flop, sd, won, rake, "
-        "cbf_ip, cbf_ip_o, cbf_oop, cbf_oop_o, cbt_ip, cbt_ip_o, cbt_oop, cbt_oop_o, ev_net, derived_version, allin_marked"
-    )
     where, params = [], []
     if room and room != "ALL":
         where.append("room = ?")
@@ -246,6 +211,82 @@ def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", d
             start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         where.append("ts >= ?")
         params.append(start.strftime("%Y/%m/%d %H:%M:%S"))
+    return where, params
+
+def query_dashboard_grouped(conn, period="24h", room="", hero="", date_from="", date_to=""):
+    where, params = _build_period_where(period, room, hero, date_from, date_to)
+    w_sql = (" WHERE " + " AND ".join(where)) if where else ""
+    sql = f"""
+        SELECT
+            COALESCE(bb, 0.0) AS bb_v,
+            COALESCE(sb, 0.0) AS sb_v,
+            (CASE WHEN LOWER(COALESCE(tbl,'')) LIKE '%rush%' OR LOWER(COALESCE(tbl,'')) LIKE '%blitz%' OR UPPER(id) LIKE 'RC%' THEN 1 ELSE 0 END) AS is_rush,
+            (CASE WHEN UPPER(id) LIKE 'PK_%' THEN 1 ELSE 0 END) AS is_pk,
+            COALESCE(pos, '—') AS pos_v,
+            COUNT(*) AS n,
+            SUM(COALESCE(net, 0.0)) AS net_sum,
+            SUM(CASE WHEN ev_net IS NOT NULL THEN ev_net - COALESCE(net, 0.0) ELSE 0.0 END) AS ev_diff,
+            SUM(COALESCE(rake, 0.0)) AS rake_sum,
+            SUM(CASE WHEN bb > 0 THEN COALESCE(net, 0.0) / bb ELSE 0.0 END) AS bb_net,
+            SUM(CASE WHEN bb > 0 THEN COALESCE(ev_net, COALESCE(net, 0.0)) / bb ELSE 0.0 END) AS bb_ev,
+            SUM(CASE WHEN bb > 0 THEN COALESCE(rake, 0.0) / bb ELSE 0.0 END) AS bb_rake,
+            SUM(CASE WHEN bb > 0 AND sd = 1 THEN COALESCE(net, 0.0) / bb ELSE 0.0 END) AS bb_sd,
+            SUM(CASE WHEN bb > 0 AND COALESCE(sd, 0) = 0 THEN COALESCE(net, 0.0) / bb ELSE 0.0 END) AS bb_nsd,
+            SUM(COALESCE(vpip, 0)),
+            SUM(COALESCE(pfr, 0)),
+            SUM(COALESCE(tb, 0)),
+            SUM(COALESCE(tbo, 0)),
+            SUM(COALESCE(f3, 0)),
+            SUM(COALESCE(f3o, 0)),
+            SUM(COALESCE(flop, 0)),
+            SUM(COALESCE(sd, 0)),
+            SUM(CASE WHEN flop = 1 THEN COALESCE(won, 0) ELSE 0 END),
+            SUM(CASE WHEN sd = 1 THEN COALESCE(won, 0) ELSE 0 END),
+            SUM(COALESCE(cbf_ip, 0)),
+            SUM(COALESCE(cbf_ip_o, 0)),
+            SUM(COALESCE(cbf_oop, 0)),
+            SUM(COALESCE(cbf_oop_o, 0)),
+            SUM(COALESCE(cbt_ip, 0)),
+            SUM(COALESCE(cbt_ip_o, 0)),
+            SUM(COALESCE(cbt_oop, 0)),
+            SUM(COALESCE(cbt_oop_o, 0)),
+            SUM(CASE WHEN derived_version < {DERIVED_VERSION} THEN 1 ELSE 0 END)
+        FROM hands
+        {w_sql}
+        GROUP BY bb_v, sb_v, is_rush, is_pk, pos_v
+    """
+    old_factory = conn.row_factory
+    conn.row_factory = None
+    try:
+        return conn.execute(sql, params).fetchall()
+    finally:
+        conn.row_factory = old_factory
+
+def query_dashboard_tuples(conn, period="24h", room="", hero="", date_from="", date_to="", need_cards=False):
+    cols = (
+        "sb, bb, pos, " + ("cards" if need_cards else "''") + ", net, "
+        "0, 0, 0, 0, 0, 0, 0, sd, 0, 0, "
+        "0, 0, 0, 0, 0, 0, 0, 0, "
+        "ev_net, 0, "
+        "(CASE WHEN LOWER(COALESCE(tbl,'')) LIKE '%rush%' OR LOWER(COALESCE(tbl,'')) LIKE '%blitz%' OR UPPER(id) LIKE 'RC%' THEN 1 ELSE 0 END), "
+        "(CASE WHEN UPPER(id) LIKE 'PK_%' THEN 1 ELSE 0 END)"
+    )
+    where, params = _build_period_where(period, room, hero, date_from, date_to)
+    sql = f"SELECT {cols} FROM hands" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY ts ASC"
+    old_factory = conn.row_factory
+    conn.row_factory = None
+    try:
+        return conn.execute(sql, params).fetchall()
+    finally:
+        conn.row_factory = old_factory
+
+def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", date_to="", ts_from="", ts_to="", sort_by="ts"):
+    order = "DESC" if desc else "ASC"
+    cols = (
+        "id, room, hero, ts, tbl, sb, bb, pos, cards, opp_cards, net, pot, vpip, pfr, tb, tbo, f3, f3o, flop, sd, won, rake, "
+        "cbf_ip, cbf_ip_o, cbf_oop, cbf_oop_o, cbt_ip, cbt_ip_o, cbt_oop, cbt_oop_o, ev_net, derived_version, allin_marked"
+    )
+    where, params = _build_period_where(period, room, hero, date_from, date_to, ts_from, ts_to)
 
     pos_case = "CASE pos " + " ".join(
         f"WHEN '{p}' THEN {idx}" for idx, p in enumerate(ORDER)
@@ -294,6 +335,7 @@ def recalculate_derived(progress=None):
         assignments = ", ".join(f"{key}=?" for key in columns)
         c.executemany(f"UPDATE hands SET {assignments}, allin_marked=?, derived_version=? WHERE id=?", updates)
         c.commit()
+        clear_dashboard_cache()
         return len(updates), unavailable
 
 def _iter_hand_texts(path):
@@ -367,4 +409,5 @@ def import_path(path, progress=None):
         if batch:
             new += c.executemany(sql, batch).rowcount
         c.commit()
+        clear_dashboard_cache()
         return len(sources), seen, new, duplicates, rejected, unreadable
