@@ -8,6 +8,8 @@ from database.db import DERIVED_VERSION, connect_db, get_profiles, query_dashboa
 from web.components import graph_html, hand_matrix_html, stat_row
 from web.layout import build_url, cls, render_page, top_controls
 
+STAKE_SEP = "||"
+
 def dashboard_view(
     msg, unit="$", period="24h", room="", hero="", stake="", matrix="",
     date_from="", date_to="", sort_by="stake", sort_dir="desc"
@@ -66,6 +68,33 @@ async function pickArchiveTarget(btn, mode) {
     btn.textContent = old;
   }
 }
+
+function toggleStakeMenu(e) {
+  e.stopPropagation();
+  const menu = document.getElementById('stake-dd-menu');
+  if (menu) menu.style.display = menu.style.display === 'block' ? 'none' : 'block';
+}
+
+function setAllStakeChecks(checked) {
+  document.querySelectorAll('#stake-dd-menu input[type=checkbox]').forEach(cb => { cb.checked = checked; });
+}
+
+function applyStakeFilter() {
+  const form = document.getElementById('stake-filter-form');
+  const checked = Array.from(document.querySelectorAll('#stake-dd-menu input[type=checkbox]:checked')).map(cb => cb.value);
+  const allBoxes = document.querySelectorAll('#stake-dd-menu input[type=checkbox]');
+  const stakeInp = document.getElementById('stake-hidden-val');
+  stakeInp.value = (checked.length === 0 || checked.length === allBoxes.length) ? '' : checked.join('||');
+  form.submit();
+}
+
+document.addEventListener('click', function(e) {
+  const wrap = document.getElementById('stake-dd-wrap');
+  const menu = document.getElementById('stake-dd-menu');
+  if (wrap && menu && !wrap.contains(e.target)) {
+    menu.style.display = 'none';
+  }
+});
 </script>"""
 
     out = [
@@ -103,8 +132,7 @@ async function pickArchiveTarget(btn, mode) {
         pick_script,
     ]
 
-    total = calculate_stats(all_rows)
-    if not total:
+    if not all_rows:
         out.append("<p>За выбранный период и профиль раздач нет. Выберите другой период/профиль или импортируйте историю.</p>")
         return render_page(
             "".join(out), room=room, hero=hero, active_tab="stats",
@@ -115,45 +143,129 @@ async function pickArchiveTarget(btn, mode) {
     for r in all_rows:
         by_stake[(r[1] or 0.0, r[0] or 0.0, bool(r[25]), bool(r[26]))].append(r)
 
+    raw_selected = [s for s in (stake or "").split(STAKE_SEP) if s]
+    selected_set = set(raw_selected)
+
     stake_items = []
-    filtered_rows = all_rows
     for bb_val, sb_val, rush, is_pk in by_stake.keys():
         s_rows = by_stake[(bb_val, sb_val, rush, is_pk)]
         st_stat = calculate_stats(s_rows)
         sample_id = "PK_1" if is_pk else ""
         lbl = stake_label(sb_val, bb_val, "RushAndCash" if rush else "", sample_id)
-        is_sel = stake == lbl
-        if is_sel:
-            filtered_rows = s_rows
+        is_sel = lbl in selected_set
         stake_items.append({
             "key": (bb_val, sb_val, rush, is_pk),
             "lbl": lbl,
+            "rows": s_rows,
             "stat": st_stat,
             "is_sel": is_sel,
         })
 
-    if sort_by == "stake":
-        stake_items.sort(key=lambda it: it["key"], reverse=(sort_dir == "desc"))
+    # Список всех доступных лимитов (от старшего к младшему) для выпадающего фильтра
+    all_stakes_sorted = sorted(stake_items, key=lambda it: it["key"], reverse=True)
+    valid_labels = {it["lbl"] for it in stake_items}
+    selected_set = selected_set & valid_labels
+
+    if selected_set:
+        stake = STAKE_SEP.join(it["lbl"] for it in all_stakes_sorted if it["lbl"] in selected_set)
+        visible_items = [it for it in stake_items if it["lbl"] in selected_set]
+        filtered_rows = []
+        for it in visible_items:
+            filtered_rows.extend(it["rows"])
+        filtered_rows.sort(key=lambda r: r[24])
     else:
-        stake_items.sort(key=lambda it: (it["stat"].get(sort_by) or 0.0, it["key"]), reverse=(sort_dir == "desc"))
+        stake = ""
+        visible_items = stake_items
+        filtered_rows = all_rows
+
+    if sort_by == "stake":
+        visible_items.sort(key=lambda it: it["key"], reverse=(sort_dir == "desc"))
+    else:
+        visible_items.sort(key=lambda it: (it["stat"].get(sort_by) or 0.0, it["key"]), reverse=(sort_dir == "desc"))
+
+    total = calculate_stats(filtered_rows) or calculate_stats(all_rows)
+
+    # Кнопка с выпадающим мульти-селектом лимитов
+    dd_label = f"Лимиты: выбрано {len(selected_set)} ▾" if selected_set else "Лимиты: Все ▾"
+    dd_btn_cls = "btn-link selected" if selected_set else "sec"
+    dd_checks = []
+    for it in all_stakes_sorted:
+        chk = " checked" if (not selected_set or it["lbl"] in selected_set) else ""
+        dd_checks.append(
+            "<label style='display:flex;align-items:center;gap:8px;padding:5px 8px;cursor:pointer;border-radius:4px;white-space:nowrap'>"
+            "<input type='checkbox' value='%s'%s>"
+            "<span style='flex:1'>%s</span>"
+            "<span class='mut' style='font-size:11px'>%d</span>"
+            "</label>"
+            % (html.escape(it["lbl"], quote=True), chk, html.escape(it["lbl"]), it["stat"]["n"])
+        )
+
+    dd_hidden = "".join(
+        "<input type='hidden' name='%s' value='%s'>" % (html.escape(k, quote=True), html.escape(str(v), quote=True))
+        for k, v in (
+            ("room", room), ("hero", hero), ("period", period), ("unit", unit),
+            ("matrix", matrix), ("date_from", date_from), ("date_to", date_to),
+            ("sort", sort_by), ("dir", sort_dir),
+        )
+        if v not in ("", None)
+    )
+
+    reset_stake_href = build_url(
+        "/", room=room, hero=hero, period=period, unit=unit, stake="",
+        matrix=matrix, date_from=date_from, date_to=date_to, sort=sort_by, dir=sort_dir
+    )
+
+    stake_filter_ui = (
+        "<div style='display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin:14px 0 8px'>"
+        "<h2 style='margin:0'>Статистика по лимитам</h2>"
+        "<div id='stake-dd-wrap' style='position:relative;display:inline-flex;align-items:center;gap:8px'>"
+        "<button type='button' class='%s' onclick='toggleStakeMenu(event)'>%s</button>"
+        "%s"
+        "<div id='stake-dd-menu' style='display:none;position:absolute;right:0;top:calc(100%% + 6px);min-width:270px;max-height:360px;overflow-y:auto;"
+        "background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px;z-index:50;box-shadow:0 10px 28px rgba(0,0,0,.35)'>"
+        "<form id='stake-filter-form' method='get' action='/'>"
+        "%s"
+        "<input type='hidden' id='stake-hidden-val' name='stake' value='%s'>"
+        "<div style='display:flex;justify-content:space-between;gap:6px;padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid var(--line)'>"
+        "<button type='button' class='sec' style='padding:3px 8px;font-size:12px' onclick='setAllStakeChecks(true)'>Выбрать все</button>"
+        "<button type='button' class='sec' style='padding:3px 8px;font-size:12px' onclick='setAllStakeChecks(false)'>Снять все</button>"
+        "</div>"
+        "<div style='display:flex;flex-direction:column;gap:2px;margin-bottom:8px'>%s</div>"
+        "<button type='button' style='width:100%%' onclick='applyStakeFilter()'>Применить</button>"
+        "</form>"
+        "</div>"
+        "</div>"
+        "</div>"
+        % (
+            dd_btn_cls,
+            html.escape(dd_label),
+            ("<a class='mut' style='font-size:12px' href='%s'>Сбросить фильтр</a>" % html.escape(reset_stake_href, quote=True)) if selected_set else "",
+            dd_hidden,
+            html.escape(stake, quote=True),
+            "".join(dd_checks),
+        )
+    )
 
     stake_rows_html = []
-    for it in stake_items:
+    for it in visible_items:
         lbl = it["lbl"]
         is_sel = it["is_sel"]
-        toggle_stake = "" if is_sel else lbl
+        # Клик по названию лимита в таблице переключает этот лимит в мульти-выборе
+        next_set = set(selected_set)
+        if lbl in next_set:
+            next_set.remove(lbl)
+        else:
+            next_set.add(lbl)
+        toggle_stake = STAKE_SEP.join(x["lbl"] for x in all_stakes_sorted if x["lbl"] in next_set)
         href = build_url(
             "/", room=room, hero=hero, period=period, unit=unit, stake=toggle_stake,
             matrix=matrix, date_from=date_from, date_to=date_to, sort=sort_by, dir=sort_dir
         )
-        link_html = "<a href='%s' title='Кликните, чтобы отфильтровать график и матрицу по этому лимиту'>%s</a>" % (
+        link_html = "<a href='%s' title='Кликните, чтобы добавить или убрать этот лимит из выборки'>%s</a>" % (
             html.escape(href, quote=True),
             html.escape(lbl),
         )
         stake_rows_html.append(stat_row(link_html, it["stat"], "active-stake" if is_sel else ""))
-
-    if stake and filtered_rows is all_rows:
-        stake = ""
 
     def sort_th(col_key, title):
         is_act = sort_by == col_key
@@ -192,16 +304,13 @@ async function pickArchiveTarget(btn, mode) {
         + "</tr>"
     )
 
-    all_href = build_url(
-        "/", room=room, hero=hero, period=period, unit=unit, stake="",
-        matrix=matrix, date_from=date_from, date_to=date_to, sort=sort_by, dir=sort_dir
-    )
     total_label = "Всего" + (
-        " (<a href='%s'>сбросить фильтр лимита</a>)" % html.escape(all_href, quote=True) if stake else ""
+        " (<a href='%s'>показать все лимиты</a>)" % html.escape(reset_stake_href, quote=True) if selected_set else ""
     )
     stake_rows_html.append(stat_row(total_label, total, "total-row"))
 
-    out.append("<h2>Статистика по лимитам</h2><div class=wrap><table>%s%s</table></div>" % (head, "".join(stake_rows_html)))
+    out.append(stake_filter_ui)
+    out.append("<div class=wrap><table>%s%s</table></div>" % (head, "".join(stake_rows_html)))
 
     by_position = defaultdict(list)
     for row in filtered_rows:
@@ -251,14 +360,15 @@ async function pickArchiveTarget(btn, mode) {
             )
         )
 
+    graph_title_suffix = (", ".join(it["lbl"] for it in visible_items)) if selected_set else ""
     out.append(
         graph_html(
-            filtered_rows, unit, period, room=room, hero=hero, stake=stake,
+            filtered_rows, unit, period, room=room, hero=hero, stake=graph_title_suffix,
             matrix=matrix, date_from=date_from, date_to=date_to
         )
     )
 
-    f_stat = calculate_stats(filtered_rows) or total
+    f_stat = total
     out.append(
         "<section class='summary'><h2>Итоги%s</h2><div class='summary-grid'>"
         "<div><span>Фактический профит</span><strong class='%s'>%+.2f $</strong></div>"
@@ -267,7 +377,7 @@ async function pickArchiveTarget(btn, mode) {
         "<div><span>Выигрыши без ШД</span><strong class='neg'>%+.2f bb/1000</strong></div>"
         "</div></section>"
         % (
-            " (" + html.escape(stake) + ")" if stake else "",
+            " (" + html.escape(graph_title_suffix) + ")" if graph_title_suffix else "",
             cls(f_stat["net"]),
             f_stat["net"],
             cls(f_stat["profit_ev"]),

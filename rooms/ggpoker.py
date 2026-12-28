@@ -176,8 +176,12 @@ def parse_ggpoker_hand(t, calculate_ev=True):
             shows += 1
 
     sb_hdr, bb_hdr = money(m.group(2)), money(m.group(3))
-    # Если в заголовке из H2N попал кэш-дроп/анте (например $0.25/$6.30 или $1.55/$0.50), берём реальные блайнды
-    if sb_hdr <= 0 or bb_hdr <= 0 or sb_hdr >= bb_hdr or (bb_hdr / sb_hdr) > 3.01:
+    is_valid_blind = (
+        sb_hdr > 0
+        and bb_hdr > 0
+        and (abs(bb_hdr - sb_hdr * 2.0) < 0.001 or (abs(sb_hdr - 0.02) < 0.001 and abs(bb_hdr - 0.05) < 0.001))
+    )
+    if not is_valid_blind:
         if bb_vals:
             bb_hdr = min(bb_vals)
             sb_hdr = min(sb_vals) if sb_vals else round(bb_hdr / 2.0, 4)
