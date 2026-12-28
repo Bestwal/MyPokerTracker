@@ -3,8 +3,8 @@ from contextlib import closing
 import html
 from config import ORDER
 from analytics.stats import calculate_stats
-from core.poker_math import is_rush_hand, stake_label
-from database.db import DERIVED_VERSION, connect_db, get_profiles, query_rows
+from core.poker_math import stake_label
+from database.db import DERIVED_VERSION, connect_db, get_profiles, query_dashboard_tuples
 from web.components import graph_html, hand_matrix_html, stat_row
 from web.layout import build_url, cls, render_page, top_controls
 
@@ -29,20 +29,23 @@ def dashboard_view(
         if not hero:
             hero = heroes[0]
 
-        all_rows = query_rows(conn, period=period, room=room, hero=hero, desc=False, date_from=date_from, date_to=date_to)
+        all_rows = query_dashboard_tuples(
+            conn, period=period, room=room, hero=hero, date_from=date_from, date_to=date_to
+        )
         controls = top_controls(
             conn, period, room, hero, "/", unit, stake, matrix,
             date_from=date_from, date_to=date_to,
-            extra_hidden={"sort": sort_by, "dir": sort_dir}
+            extra_hidden={"sort": sort_by, "dir": sort_dir},
+            rooms=rooms, heroes=heroes
         )
 
     pick_script = """<script>
-async function pickArchiveFile(btn) {
+async function pickArchiveTarget(btn, mode) {
   const old = btn.textContent;
   btn.disabled = true;
   btn.textContent = 'Выбор…';
   try {
-    const resp = await fetch('/pick');
+    const resp = await fetch('/pick?mode=' + encodeURIComponent(mode));
     const data = await resp.json();
     if (data.path) {
       const inp = document.getElementById('import-path-inp');
@@ -80,7 +83,8 @@ async function pickArchiveFile(btn) {
         "<input type=hidden name=sort value='%s'>"
         "<input type=hidden name=dir value='%s'>"
         "<input type=text id='import-path-inp' name=path placeholder='Папка, .zip архив или .txt файл с раздачами' value='hands'>"
-        "<button type='button' class='sec' onclick='pickArchiveFile(this)'>Выбрать .zip / файл…</button>"
+        "<button type='button' class='sec' onclick=\"pickArchiveTarget(this, 'file')\">Выбрать файл…</button>"
+        "<button type='button' class='sec' onclick=\"pickArchiveTarget(this, 'dir')\">Выбрать папку…</button>"
         "<button name=action value=import>Импортировать новые</button>"
         "<button class=sec name=action value=recalc_ev>Обновить расчёты архива</button>"
         "</form>"
@@ -109,19 +113,20 @@ async function pickArchiveFile(btn) {
 
     by_stake = defaultdict(list)
     for r in all_rows:
-        by_stake[(r["bb"] or 0.0, r["sb"] or 0.0, is_rush_hand(r["tbl"], r["id"]))].append(r)
+        by_stake[(r[1] or 0.0, r[0] or 0.0, bool(r[25]), bool(r[26]))].append(r)
 
     stake_items = []
     filtered_rows = all_rows
-    for bb_val, sb_val, rush in by_stake.keys():
-        s_rows = by_stake[(bb_val, sb_val, rush)]
+    for bb_val, sb_val, rush, is_pk in by_stake.keys():
+        s_rows = by_stake[(bb_val, sb_val, rush, is_pk)]
         st_stat = calculate_stats(s_rows)
-        lbl = stake_label(sb_val, bb_val, "RushAndCash" if rush else "")
+        sample_id = "PK_1" if is_pk else ""
+        lbl = stake_label(sb_val, bb_val, "RushAndCash" if rush else "", sample_id)
         is_sel = stake == lbl
         if is_sel:
             filtered_rows = s_rows
         stake_items.append({
-            "key": (bb_val, sb_val, rush),
+            "key": (bb_val, sb_val, rush, is_pk),
             "lbl": lbl,
             "stat": st_stat,
             "is_sel": is_sel,
@@ -200,7 +205,7 @@ async function pickArchiveFile(btn) {
 
     by_position = defaultdict(list)
     for row in filtered_rows:
-        by_position[row["pos"] or "—"].append(row)
+        by_position[row[2] or "—"].append(row)
     positions = [pos for pos in ORDER if pos in by_position]
     positions.extend(sorted(set(by_position) - set(positions)))
     position_rows = "".join(stat_row(html.escape(pos), calculate_stats(by_position[pos])) for pos in positions)
@@ -214,7 +219,7 @@ async function pickArchiveFile(btn) {
         "<details><summary>Статистика по позициям</summary><div class=wrap><table>%s%s</table></div></details>"
         % (position_head, position_rows)
     )
-    pending = sum(r["derived_version"] < DERIVED_VERSION for r in filtered_rows)
+    pending = sum(r[24] < DERIVED_VERSION for r in filtered_rows)
     if pending:
         out.append(f"<p class='mut'>Раздач со старой версией расчёта: {pending:,}. Обновите расчёты архива.</p>")
 

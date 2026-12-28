@@ -30,17 +30,22 @@ def hand_matrix_html(rows, mode="profit", room="", hero="", period="24h", stake=
     if mode not in ("profit", "ev"):
         return ""
     agg = defaultdict(lambda: {"n": 0, "net": 0.0, "ev": 0.0, "bb": 0.0})
+    is_tuple = bool(rows) and isinstance(rows[0], tuple)
     for r in rows:
-        combo = normalize_combo(r["cards"])
+        cards = r[3] if is_tuple else r["cards"]
+        combo = normalize_combo(cards)
         if not combo:
             continue
+        net = (r[4] if is_tuple else r["net"]) or 0.0
+        ev_raw = r[23] if is_tuple else r["ev_net"]
+        bb = r[1] if is_tuple else r["bb"]
         d = agg[combo]
         d["n"] += 1
-        d["net"] += r["net"] or 0.0
-        ev_v = r["ev_net"] if r["ev_net"] is not None else (r["net"] or 0.0)
+        d["net"] += net
+        ev_v = ev_raw if ev_raw is not None else net
         d["ev"] += ev_v
-        if r["bb"]:
-            d["bb"] += (ev_v if mode == "ev" else (r["net"] or 0.0)) / r["bb"]
+        if bb:
+            d["bb"] += (ev_v if mode == "ev" else net) / bb
 
     vals = [abs(d["ev"] if mode == "ev" else d["net"]) for d in agg.values() if d["n"] > 0]
     max_abs = max(vals) if vals else 1.0
@@ -95,36 +100,67 @@ def hand_matrix_html(rows, mode="profit", room="", hero="", period="24h", stake=
 
 def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix="", date_from="", date_to=""):
     unit = "usd" if unit in ("$", "usd") else "bb"
-    if not rows:
+    n_rows = len(rows)
+    if not n_rows:
         return ""
-    tot, sdw, nsd, ev_values = [], [], [], []
+
+    step = max(1, n_rows // 700)
+    sample_idx = []
+    tot_s, sdw_s, nsd_s, ev_s = [], [], [], []
     t = a = b = ev_total = 0.0
     ev_seen = False
+    is_tuple = isinstance(rows[0], tuple)
 
-    for r in rows:
-        bb = r["bb"] or 1.0
-        v = r["net"] if unit == "usd" else r["net"] / bb
-        t += v
-        if r["sd"]:
-            a += v
-        else:
-            b += v
-        if r["ev_net"] is not None:
-            ev_total += r["ev_net"] if unit == "usd" else r["ev_net"] / bb
-            ev_seen = True
-        else:
-            ev_total += v
-        tot.append(t)
-        sdw.append(a)
-        nsd.append(b)
-        ev_values.append(ev_total)
+    if is_tuple:
+        for idx, r in enumerate(rows):
+            bb = r[1] or 1.0
+            net = r[4] or 0.0
+            v = net if unit == "usd" else net / bb
+            t += v
+            if r[12]:
+                a += v
+            else:
+                b += v
+            ev_raw = r[23]
+            if ev_raw is not None:
+                ev_total += ev_raw if unit == "usd" else ev_raw / bb
+                ev_seen = True
+            else:
+                ev_total += v
+            if idx % step == 0 or idx == n_rows - 1:
+                sample_idx.append(idx)
+                tot_s.append(t)
+                sdw_s.append(a)
+                nsd_s.append(b)
+                ev_s.append(ev_total)
+    else:
+        for idx, r in enumerate(rows):
+            bb = r["bb"] or 1.0
+            net = r["net"] or 0.0
+            v = net if unit == "usd" else net / bb
+            t += v
+            if r["sd"]:
+                a += v
+            else:
+                b += v
+            ev_raw = r["ev_net"]
+            if ev_raw is not None:
+                ev_total += ev_raw if unit == "usd" else ev_raw / bb
+                ev_seen = True
+            else:
+                ev_total += v
+            if idx % step == 0 or idx == n_rows - 1:
+                sample_idx.append(idx)
+                tot_s.append(t)
+                sdw_s.append(a)
+                nsd_s.append(b)
+                ev_s.append(ev_total)
 
-    step = max(1, len(rows) // 700)
-    series = [(tot, "--felt", "Итог"), (sdw, "--blue", "Шоудаун"), (nsd, "--neg", "Без шоудауна")]
+    series = [(tot_s, "--felt", "Итог"), (sdw_s, "--blue", "Шоудаун"), (nsd_s, "--neg", "Без шоудауна")]
     if ev_seen:
-        series.append((ev_values, "--ev", "All-in EV"))
+        series.append((ev_s, "--ev", "All-in EV"))
 
-    allv = [v for sr, _, _ in series for v in sr[::step]]
+    allv = [v for sr, _, _ in series for v in sr]
     raw_lo, raw_hi = min(0.0, min(allv)), max(0.0, max(allv))
     raw_span = (raw_hi - raw_lo) or 1.0
 
@@ -151,7 +187,7 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
     left, right, top, bottom = 58, 742, 18, 188
     plot_w, plot_h = right - left, bottom - top
     y = lambda v: bottom - plot_h * (v - lo) / span
-    x = lambda i: left + plot_w * i / max(1, len(rows) - 1)
+    x = lambda i: left + plot_w * i / max(1, n_rows - 1)
 
     def fmt_axis_val(val):
         if abs(val) < 1e-9:
@@ -186,13 +222,8 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
     )
 
     lines = []
-    n_rows = len(rows)
     for values, col, _ in series:
-        pts = []
-        for idx in range(0, n_rows, step):
-            pts.append("%.1f,%.1f" % (x(idx), y(values[idx])))
-        if (n_rows - 1) % step != 0:
-            pts.append("%.1f,%.1f" % (x(n_rows - 1), y(values[-1])))
+        pts = ["%.1f,%.1f" % (x(sample_idx[k]), y(values[k])) for k in range(len(sample_idx))]
         lines.append("<polyline fill='none' stroke='var(%s)' stroke-width='2' points='%s'/>" % (col, " ".join(pts)))
 
     x_ticks = []

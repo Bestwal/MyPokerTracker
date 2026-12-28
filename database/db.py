@@ -9,9 +9,10 @@ from config import DB_PATH, HAND_KEYS, ORDER, PERIODS
 from core.allin_ev import ALLIN_RE
 from core.poker_math import money
 from rooms.ggpoker import extract_hand_id, extract_opp_cards, extract_total_rake, parse_ggpoker_hand
+from rooms.pokerking import extract_pk_hand_id, parse_pokerking_hand
 
 SCHEMA_VERSION = 1
-DERIVED_VERSION = 1
+DERIVED_VERSION = 2
 
 POT_RE = re.compile(r"Total pot \$([\d.,]+)")
 HERO_RET_RE = re.compile(r"Uncalled bet \(\$([\d.,]+)\) returned to Hero")
@@ -20,6 +21,21 @@ HERO_ACT_RE = re.compile(
     r"(?: \$([\d.,]+))?(?: to \$([\d.,]+))?",
     re.M,
 )
+SPLIT_HANDS_RE = re.compile(r"(?m)^(?=(?:Poker|PokerStars) Hand #|Hand #\d+\s*-)")
+
+def _parse_any_hand(chunk, calculate_ev=True):
+    s = (chunk or "").lstrip()
+    if s.startswith("Hand #"):
+        return parse_pokerking_hand(s, calculate_ev=calculate_ev)
+    if s.startswith(("Poker Hand #", "PokerStars Hand #")):
+        return parse_ggpoker_hand(s, calculate_ev=calculate_ev)
+    return None
+
+def _extract_any_hand_id(chunk):
+    s = (chunk or "").lstrip()
+    if s.startswith("Hand #"):
+        return extract_pk_hand_id(s)
+    return extract_hand_id(s)
 
 def _calc_hero_rake_from_raw(raw):
     total_pot, total_rake = extract_total_rake(raw)
@@ -60,6 +76,8 @@ def _calc_hero_rake_from_raw(raw):
 def connect_db():
     c = sqlite3.connect(DB_PATH, timeout=30.0)
     c.row_factory = sqlite3.Row
+    c.execute("CREATE INDEX IF NOT EXISTS idx_hands_hero ON hands(hero)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_hands_room_hero ON hands(room, hero)")
     if c.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION:
         return c
     c.execute("PRAGMA journal_mode=WAL")
@@ -124,6 +142,8 @@ def connect_db():
 
     c.execute("CREATE INDEX IF NOT EXISTS idx_hands_ts ON hands(ts)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_hands_profile ON hands(room, hero, ts)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_hands_hero ON hands(hero)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_hands_room_hero ON hands(room, hero)")
     c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     c.commit()
     return c
@@ -142,6 +162,49 @@ def get_profiles(conn):
     if not heroes:
         heroes = ["Hero"]
     return rooms, heroes
+
+def query_dashboard_tuples(conn, period="24h", room="", hero="", date_from="", date_to=""):
+    if period not in dict(PERIODS) and period != "custom":
+        period = "24h"
+    cols = (
+        "sb, bb, pos, cards, net, vpip, pfr, tb, tbo, f3, f3o, flop, sd, won, rake, "
+        "cbf_ip, cbf_ip_o, cbf_oop, cbf_oop_o, cbt_ip, cbt_ip_o, cbt_oop, cbt_oop_o, "
+        "ev_net, derived_version, "
+        "(CASE WHEN LOWER(COALESCE(tbl,'')) LIKE '%rush%' OR LOWER(COALESCE(tbl,'')) LIKE '%blitz%' OR UPPER(id) LIKE 'RC%' THEN 1 ELSE 0 END), "
+        "(CASE WHEN UPPER(id) LIKE 'PK_%' THEN 1 ELSE 0 END)"
+    )
+    where, params = [], []
+    if room and room != "ALL":
+        where.append("room = ?")
+        params.append(room)
+    if hero and hero != "ALL":
+        where.append("hero = ?")
+        params.append(hero)
+    if date_from or date_to:
+        if date_from:
+            where.append("ts >= ?")
+            params.append(date_from.replace("-", "/") + " 00:00:00")
+        if date_to:
+            where.append("ts <= ?")
+            params.append(date_to.replace("-", "/") + " 23:59:59")
+    elif period not in ("all", "custom"):
+        now = datetime.now()
+        if period == "24h":
+            start = now - timedelta(hours=24)
+        elif period == "week":
+            start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=now.weekday())
+        else:
+            start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        where.append("ts >= ?")
+        params.append(start.strftime("%Y/%m/%d %H:%M:%S"))
+
+    sql = f"SELECT {cols} FROM hands" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY ts ASC"
+    old_factory = conn.row_factory
+    conn.row_factory = None
+    try:
+        return conn.execute(sql, params).fetchall()
+    finally:
+        conn.row_factory = old_factory
 
 def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", date_to="", ts_from="", ts_to="", sort_by="ts"):
     if period not in dict(PERIODS) and period != "custom":
@@ -196,7 +259,7 @@ def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", d
         "pos": pos_case,
     }.get(sort_by)
 
-    ordering = [f"ts {order}", f"id {order}"]
+    ordering = [f"ts {order}"]
     if sort_column:
         ordering.insert(0, f"{sort_column} {order}")
     if sort_by == "ev":
@@ -219,7 +282,7 @@ def recalculate_derived(progress=None):
         unavailable = 0
         for index, row in enumerate(candidates, 1):
             try:
-                parsed = parse_ggpoker_hand(row["raw"] or "", calculate_ev=True)
+                parsed = _parse_any_hand(row["raw"] or "", calculate_ev=True)
             except ValueError:
                 parsed = None
             if parsed:
@@ -232,7 +295,6 @@ def recalculate_derived(progress=None):
         c.executemany(f"UPDATE hands SET {assignments}, allin_marked=?, derived_version=? WHERE id=?", updates)
         c.commit()
         return len(updates), unavailable
-
 
 def _iter_hand_texts(path):
     """Возвращает (source_name, text) для всех .txt файлов и вложенных .zip архивов."""
@@ -265,7 +327,6 @@ def _iter_hand_texts(path):
             except (OSError, UnicodeError):
                 yield target, None
 
-
 def import_path(path, progress=None):
     path = os.path.abspath(os.path.expanduser(path.strip().strip('"')))
     sources = list(_iter_hand_texts(path))
@@ -282,16 +343,17 @@ def import_path(path, progress=None):
             if txt is None:
                 unreadable += 1
                 continue
-            for part in re.split(r"(?m)^(?=Poker Hand #)", txt):
-                if not part.strip().startswith("Poker Hand #"):
+            for part in SPLIT_HANDS_RE.split(txt):
+                s = part.lstrip()
+                if not s.startswith(("Poker Hand #", "PokerStars Hand #", "Hand #")):
                     continue
                 seen += 1
-                hid = extract_hand_id(part)
+                hid = _extract_any_hand_id(s)
                 if hid and hid in existing_ids:
                     duplicates += 1
                     continue
                 try:
-                    h = parse_ggpoker_hand(part, calculate_ev=True)
+                    h = _parse_any_hand(s, calculate_ev=True)
                 except ValueError:
                     h = None
                 if not h:

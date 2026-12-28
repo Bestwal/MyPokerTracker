@@ -8,6 +8,7 @@ ALLIN_RE = re.compile(r"(?:all[ -]?in|олл[ -]?ин)", re.I)
 EQUITY_CACHE = {}
 MAX_CACHE_SIZE = 50000
 
+
 def equity_vs_opponents(hero, opponents, board, seed_text):
     cache_key = (tuple(sorted(hero)), tuple(sorted(tuple(sorted(o)) for o in opponents)), tuple(board))
     if cache_key in EQUITY_CACHE:
@@ -64,22 +65,24 @@ def equity_vs_opponents(hero, opponents, board, seed_text):
     EQUITY_CACHE[cache_key] = res
     return res
 
-def calculate_allin_ev(raw, hero_cards, hero_invested, uncalled):
+
+def calculate_allin_ev(raw, hero_cards, hero_invested, uncalled, hero_name="Hero"):
     if not raw or not hero_cards or not ALLIN_RE.search(raw):
         return None
     lines = raw.splitlines()
     if not lines:
         return None
 
+    is_pk = lines[0].lstrip().startswith("Hand #")
     shown = {}
     card_pair = r"([2-9TJQKA][shdc])\s+([2-9TJQKA][shdc])"
     for line in lines:
-        m = re.match(r"^(.+?):\s*(?:shows|mucks)\s*\[" + card_pair + r"\]", line)
-        if m and m.group(1).strip() != "Hero":
+        m = re.match(r"^(.+?):?\s+(?:shows|mucks)\s*\[" + card_pair + r"\]", line)
+        if m and m.group(1).strip() != hero_name:
             shown[m.group(1).strip()] = [m.group(2), m.group(3)]
             continue
         m = re.match(r"^Seat\s+\d+:\s*(.*?)\s+(?:\([^)]*\)\s*)?(?:showed|mucked)\s*\[" + card_pair + r"\]", line)
-        if m and m.group(1).strip() != "Hero":
+        if m and m.group(1).strip() != hero_name:
             shown[m.group(1).strip()] = [m.group(2), m.group(3)]
 
     contributions = {}
@@ -90,7 +93,7 @@ def calculate_allin_ev(raw, hero_cards, hero_invested, uncalled):
     board = []
     hero_cards_list = hero_cards.split()
     action_re = re.compile(
-        r"^(.+?):\s+(posts (?:small blind|big blind|missed blind|ante|straddle|button blind)|folds|checks|calls|bets|raises)\b(?:\s+\$([\d.,]+))?(?:\s+to\s+\$([\d.,]+))?(.*)$",
+        r"^(.+?):?\s+(posts (?:the )?(?:small blind|big blind|missed blind|ante|straddle|button blind)|folds|checks|calls|bets|raises)\b(?:\s+\$([\d.,]+))?(?:\s+to\s+\$([\d.,]+))?(.*)$",
         re.I,
     )
 
@@ -122,7 +125,7 @@ def calculate_allin_ev(raw, hero_cards, hero_invested, uncalled):
         previous = contributions[player]
         if action.startswith("posts ") or action in ("calls", "bets"):
             contributions[player] += amount
-            if action != "posts ante":
+            if "ante" not in action:
                 street_commit[player] += amount
         elif action == "raises":
             paid = max(0.0, to_amount - street_commit[player]) if to_s else amount
@@ -136,21 +139,28 @@ def calculate_allin_ev(raw, hero_cards, hero_invested, uncalled):
         if ALLIN_RE.search(suffix):
             allin_events[player] = (event, tuple(board))
 
-    if not allin_events or "Hero" in folded:
+    if not allin_events or hero_name in folded:
         return None
 
     for m in re.finditer(r"Uncalled bet \(\$([\d.,]+)\) returned to (.+)", raw):
         amount, player = money(m.group(1)), m.group(2).strip()
         contributions[player] = max(0.0, contributions.get(player, 0.0) - amount)
 
-    contributions["Hero"] = max(0.0, hero_invested - uncalled)
+    contributions[hero_name] = max(0.0, hero_invested - uncalled)
 
     tp = re.search(r"Total pot \$([\d.,]+)\s*\|\s*Rake \$([\d.,]+)(.*)", raw)
     if not tp:
         return None
-    total_pot, rake = money(tp.group(1)), money(tp.group(2))
-    extras = sum(money(v) for v in re.findall(r"(?:Jackpot|Bingo|Fortune|Tax|Cash\s*Drop)\s*\$([\d.,]+)", tp.group(3), re.I))
-    if total_pot <= 0 or contributions.get("Hero", 0.0) <= 0:
+    pot_val, rake = money(tp.group(1)), money(tp.group(2))
+    extras = sum(money(v) for v in re.findall(r"(?:JP\s*Fee|Jackpot|Bingo|Fortune|Tax|Cash\s*Drop)\s*\$([\d.,]+)", tp.group(3), re.I))
+    if is_pk:
+        net_pot = pot_val
+        total_pot = net_pot + rake + extras
+    else:
+        total_pot = pot_val
+        net_pot = max(0.0, total_pot - rake - extras)
+
+    if total_pot <= 0 or contributions.get(hero_name, 0.0) <= 0:
         return None
 
     levels = sorted({v for v in contributions.values() if v > 0})
@@ -167,17 +177,16 @@ def calculate_allin_ev(raw, hero_cards, hero_invested, uncalled):
     if raw_layers_total <= 0:
         return None
     scale = total_pot / raw_layers_total
-    net_pot = max(0.0, total_pot - rake - extras)
     expected_return = 0.0
     has_contested_allin = False
 
     for level, layer_amount, contributors in layers:
-        if "Hero" not in contributors:
+        if hero_name not in contributors:
             continue
         eligible = [p for p in contributors if p not in folded]
-        if "Hero" not in eligible:
+        if hero_name not in eligible:
             continue
-        opponents = [p for p in eligible if p != "Hero"]
+        opponents = [p for p in eligible if p != hero_name]
         if any(p not in shown for p in opponents):
             return None
         opp_cards = [shown[p] for p in opponents]
@@ -185,7 +194,6 @@ def calculate_allin_ev(raw, hero_cards, hero_invested, uncalled):
         locks = [allin_events[p] for p in eligible if p in allin_events]
         if opponents and locks:
             has_contested_allin = True
-            # A layer locks once its first all-in has been matched.
             events = [min(locks)]
             for player in eligible:
                 matched = next((e for e in payment_events.get(player, ()) if e[2] >= level - 1e-8), None)
@@ -202,4 +210,4 @@ def calculate_allin_ev(raw, hero_cards, hero_invested, uncalled):
 
     if not has_contested_allin:
         return None
-    return round(expected_return - contributions["Hero"], 4)
+    return round(expected_return - contributions[hero_name], 4)

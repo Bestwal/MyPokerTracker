@@ -72,8 +72,12 @@ def render_page(body, room="", hero="", active_tab="", period="", date_from="", 
         )
     )
 
-def top_controls(conn, period, room, hero, target="/", unit="$", stake="", matrix="", date_from="", date_to="", extra_hidden=None):
-    rooms, heroes = get_profiles(conn)
+def top_controls(
+    conn, period, room, hero, target="/", unit="$", stake="", matrix="",
+    date_from="", date_to="", extra_hidden=None, rooms=None, heroes=None
+):
+    if rooms is None or heroes is None:
+        rooms, heroes = get_profiles(conn)
     opt = lambda v, t, cur: "<option value='%s'%s>%s</option>" % (
         html.escape(v, quote=True),
         " selected" if v == cur else "",
@@ -85,13 +89,15 @@ def top_controls(conn, period, room, hero, target="/", unit="$", stake="", matri
     hidden_dict = {
         "period": period,
         "unit": unit,
-        "stake": stake,
         "matrix": matrix,
         "date_from": date_from,
         "date_to": date_to,
     }
     if extra_hidden:
-        hidden_dict.update(extra_hidden)
+        for k, v in extra_hidden.items():
+            if k not in ("room", "hero", "stake"):
+                hidden_dict[k] = v
+
     hidden_inputs = "".join(
         "<input type='hidden' name='%s' value='%s'>" % (html.escape(k, quote=True), html.escape(str(v), quote=True))
         for k, v in hidden_dict.items()
@@ -101,7 +107,7 @@ def top_controls(conn, period, room, hero, target="/", unit="$", stake="", matri
     profile_form = (
         "<form method='get' action='%s' class='profile-group'>"
         "%s"
-        "<label>Рум: <select name='room' onchange='this.form.submit()'>%s</select></label>"
+        "<label>Рум: <select name='room' onchange=\"this.form.hero.value='ALL';this.form.submit()\">%s</select></label>"
         "<label>Ник: <select name='hero' onchange='this.form.submit()'>%s</select></label>"
         "</form>"
         % (html.escape(target, quote=True), hidden_inputs, room_opts, hero_opts)

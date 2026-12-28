@@ -3,16 +3,26 @@ from config import RANKS, SUITS
 def money(s):
     return float(s.replace(",", ""))
 
+def is_blitz_hand(tbl=""):
+    return "blitz" in (tbl or "").lower()
+
 def is_rush_hand(tbl="", hand_id=""):
     t = (tbl or "").lower()
     h = (hand_id or "").upper()
-    return "rush" in t or h.startswith("RC")
+    return "rush" in t or "blitz" in t or h.startswith("RC")
 
 def stake_label(sb, bb, tbl="", hand_id=""):
     sb = sb if sb else round((bb or 0.0) / 2.0, 4)
     bb = bb or 0.0
     fmt = lambda v: ("$%.2f" % v).rstrip("0").rstrip(".") if v < 0.05 else "$%.2f" % v
-    game = "Rush & Cash" if is_rush_hand(tbl, hand_id) else "NL Holdem"
+    t = (tbl or "").lower()
+    h = (hand_id or "").upper()
+    if "blitz" in t or (h.startswith("PK_") and is_rush_hand(tbl, hand_id)):
+        game = "Blitz"
+    elif is_rush_hand(tbl, hand_id):
+        game = "Rush & Cash"
+    else:
+        game = "NL Holdem"
     return "%s/%s %s" % (fmt(sb), fmt(bb), game)
 
 def positions(seats, btn):

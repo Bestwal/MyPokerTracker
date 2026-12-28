@@ -2,15 +2,15 @@ import re
 from core.allin_ev import ALLIN_RE, equity_vs_opponents
 from core.poker_math import money, positions, stake_label
 
-SEAT_RE = re.compile(r"^Seat (\d+): (.+?) \(\$([\d.,]+) in chips\)")
+SEAT_RE = re.compile(r"^Seat (\d+): (.+?) \(\$([\d.,]+)(?: in chips)?\)")
 BTN_RE = re.compile(r"Seat #(\d+) is the button")
 ACT_RE = re.compile(
-    r"^(.+?): (posts small blind|posts big blind|posts missed blind|posts ante|posts straddle|"
+    r"^(.+?):?\s+(posts (?:the )?small blind|posts (?:the )?big blind|posts missed blind|posts ante|posts straddle|"
     r"folds|checks|calls|bets|raises|shows|mucks)\b(?:\s+\$([\d.,]+))?(?:\s+to\s+\$([\d.,]+))?(.*)$",
     re.I,
 )
 UNCALLED_RE = re.compile(r"^Uncalled bet \(\$([\d.,]+)\) returned to (.+)$")
-COLLECTED_RE = re.compile(r"^(.+?) collected \$([\d.,]+) from")
+COLLECTED_RE = re.compile(r"^(.+?)\s+collected \$([\d.,]+) from")
 SUMMARY_SHOW_RE = re.compile(
     r"^Seat\s+\d+:\s*(.+?)\s+(?:\([^)]*\)\s*)?(?:showed|mucked)\s*\[([2-9TJQKA][shdc])\s+([2-9TJQKA][shdc])\]"
 )
@@ -22,6 +22,8 @@ def build_replay_data(hand_row):
     lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
     bb = hand_row["bb"] or 1.0
     sb = hand_row["sb"] or round(bb / 2, 4)
+    hero_name = (hand_row["hero"] or "Hero").strip()
+    is_pk = raw.lstrip().startswith("Hand #")
 
     btn_m = BTN_RE.search(raw)
     button_seat = int(btn_m.group(1)) if btn_m else 1
@@ -40,16 +42,16 @@ def build_replay_data(hand_row):
     seat_nums = [s[0] for s in seats_info]
     pos_map = positions(seat_nums, button_seat)
 
-    hero_idx = next((i for i, s in enumerate(seats_info) if s[1] == "Hero"), 0)
+    hero_idx = next((i for i, s in enumerate(seats_info) if s[1] == hero_name), 0)
     rotated = seats_info[hero_idx:] + seats_info[:hero_idx]
 
     shown_cards = {}
     hero_cards = (hand_row["cards"] or "").split()
     if len(hero_cards) == 2:
-        shown_cards["Hero"] = hero_cards
+        shown_cards[hero_name] = hero_cards
 
     for ln in lines:
-        m1 = re.match(r"^(.+?):\s*(?:shows|mucks)\s*\[([2-9TJQKA][shdc])\s+([2-9TJQKA][shdc])\]", ln)
+        m1 = re.match(r"^(.+?):?\s+(?:shows|mucks)\s*\[([2-9TJQKA][shdc])\s+([2-9TJQKA][shdc])\]", ln)
         if m1:
             shown_cards[m1.group(1).strip()] = [m1.group(2), m1.group(3)]
         m2 = SUMMARY_SHOW_RE.match(ln)
@@ -60,7 +62,7 @@ def build_replay_data(hand_row):
     rake_total = 0.0
     if tp_m:
         rake_total = money(tp_m.group(2)) + sum(
-            money(v) for v in re.findall(r"(?:Jackpot|Bingo|Fortune|Tax) \$([\d.,]+)", tp_m.group(3))
+            money(v) for v in re.findall(r"(?:JP\s*Fee|Jackpot|Bingo|Fortune|Tax) \$([\d.,]+)", tp_m.group(3))
         )
 
     is_rit = bool(re.search(r"\*\*\*\s+SECOND\s+(?:FLOP|TURN|RIVER)", raw))
@@ -78,7 +80,7 @@ def build_replay_data(hand_row):
             "folded": False,
             "allin": False,
             "cards": shown_cards.get(name, []),
-            "revealed": name == "Hero",
+            "revealed": name == hero_name,
             "won": 0.0,
             "last_action": "",
         }
@@ -100,19 +102,19 @@ def build_replay_data(hand_row):
             p for p, st in players.items()
             if not st["folded"] and len(st["cards"]) == 2
         ]
-        if len(active_with_cards) < 2 or "Hero" not in active_with_cards:
+        if len(active_with_cards) < 2 or hero_name not in active_with_cards:
             return {}
-        opps = [players[p]["cards"] for p in active_with_cards if p != "Hero"]
-        eq_hero = equity_vs_opponents(players["Hero"]["cards"], opps, cur_board, hand_row["id"])
+        opps = [players[p]["cards"] for p in active_with_cards if p != hero_name]
+        eq_hero = equity_vs_opponents(players[hero_name]["cards"], opps, cur_board, hand_row["id"])
         if eq_hero is None:
             return {}
-        res = {"Hero": round(eq_hero * 100, 1)}
+        res = {hero_name: round(eq_hero * 100, 1)}
         if len(active_with_cards) == 2:
-            opp_name = next(p for p in active_with_cards if p != "Hero")
+            opp_name = next(p for p in active_with_cards if p != hero_name)
             res[opp_name] = round((1.0 - eq_hero) * 100, 1)
         else:
             for p in active_with_cards:
-                if p == "Hero":
+                if p == hero_name:
                     continue
                 other_opps = [players[o]["cards"] for o in active_with_cards if o != p]
                 eq_p = equity_vs_opponents(players[p]["cards"], other_opps, cur_board, hand_row["id"])
@@ -142,7 +144,7 @@ def build_replay_data(hand_row):
 
     in_summary = False
     for ln in lines:
-        if ln.startswith("*** HOLE CARDS"):
+        if ln.startswith("*** HOLE CARDS") or ln.startswith("Main pot ") or ln.startswith("Side pot"):
             continue
         if ln.startswith("*** SUMMARY"):
             in_summary = True
@@ -190,7 +192,7 @@ def build_replay_data(hand_row):
             snapshot("%s%s: %s" % (street, prefix_label, " ".join(boards[run_idx])), "")
             continue
 
-        if ln.startswith("*** SHOW DOWN") or ln.startswith("*** FIRST SHOW DOWN") or ln.startswith("*** SECOND SHOW DOWN"):
+        if ln.startswith(("*** SHOW DOWN", "*** SHOWDOWN", "*** FIRST SHOW DOWN", "*** SECOND SHOW DOWN")):
             for p in players.values():
                 p["bet"] = 0.0
                 p["last_action"] = ""
@@ -226,7 +228,7 @@ def build_replay_data(hand_row):
                 players[who]["won"] = round(players[who]["won"] + amt, 2)
                 players[who]["last_action"] = "Забрал $%.2f" % players[who]["won"]
                 pot = round(max(0.0, pot - amt), 2)
-                part_lbl = " (часть банка)" if split_count > 1 else ""
+                part_lbl = " (часть банка)" if (split_count > 1 or is_pk) else ""
                 snapshot("%s забирает%s $%.2f" % (who, part_lbl, amt), who)
             continue
 
@@ -246,14 +248,14 @@ def build_replay_data(hand_row):
             players[who]["allin"] = True
 
         p = players[who]
-        if act_l == "posts small blind":
+        if "small blind" in act_l:
             paid = min(p["stack"], amt)
             p["stack"] = round(p["stack"] - paid, 2)
             p["bet"] = round(p["bet"] + paid, 2)
             pot = round(pot + paid, 2)
             p["last_action"] = "SB $%.2f" % paid
             snapshot("%s ставит SB $%.2f" % (who, paid), who)
-        elif act_l == "posts big blind":
+        elif "big blind" in act_l:
             paid = min(p["stack"], amt)
             p["stack"] = round(p["stack"] - paid, 2)
             p["bet"] = round(p["bet"] + paid, 2)
@@ -302,6 +304,7 @@ def build_replay_data(hand_row):
 
     return {
         "id": hand_row["id"],
+        "hero": hero_name,
         "ts": hand_row["ts"],
         "stake": stake_label(sb, bb),
         "bb": bb,

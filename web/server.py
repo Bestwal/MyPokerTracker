@@ -16,28 +16,35 @@ from web.sessions_page import sessions_view
 job = {"active": False, "message": ""}
 
 
-def _open_file_dialog():
-    """Открывает стандартное окно Windows для выбора .zip архива или .txt файла с раздачами."""
+def _open_file_dialog(mode="file"):
+    """Открывает стандартное окно Windows для выбора .zip/.txt файла или папки с раздачами."""
     try:
         import tkinter as tk
         from tkinter import filedialog
         root = tk.Tk()
         root.withdraw()
         root.attributes("-topmost", True)
-        selected = filedialog.askopenfilename(
-            title="Выберите .zip архив из PokerCraft или .txt файл с раздачами",
-            initialdir=os.path.join(os.path.expanduser("~"), "Downloads"),
-            filetypes=[
-                ("Архивы и раздачи (*.zip, *.txt)", "*.zip *.txt"),
-                ("ZIP-архивы (*.zip)", "*.zip"),
-                ("Текстовые файлы (*.txt)", "*.txt"),
-                ("Все файлы (*.*)", "*.*"),
-            ],
-        )
+        root.update()
+        if mode == "dir":
+            selected = filedialog.askdirectory(
+                title="Выберите папку с раздачами (например, D:\\Exported_Hands)",
+                initialdir="D:\\" if os.path.exists("D:\\") else os.path.expanduser("~"),
+            )
+        else:
+            selected = filedialog.askopenfilename(
+                title="Выберите .zip архив из PokerCraft или .txt файл с раздачами",
+                initialdir="D:\\Exported_Hands" if os.path.exists("D:\\Exported_Hands") else os.path.join(os.path.expanduser("~"), "Downloads"),
+                filetypes=[
+                    ("Архивы и раздачи (*.zip, *.txt)", "*.zip *.txt"),
+                    ("ZIP-архивы (*.zip)", "*.zip"),
+                    ("Текстовые файлы (*.txt)", "*.txt"),
+                    ("Все файлы (*.*)", "*.*"),
+                ],
+            )
         root.destroy()
         return selected or ""
     except Exception:
-        logging.exception("Не удалось открыть диалог выбора файла")
+        logging.exception("Не удалось открыть диалог выбора файла/папки")
         return ""
 
 
@@ -81,7 +88,8 @@ class TrackerHandler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         if u.path == "/pick":
-            chosen = _open_file_dialog()
+            mode = q.get("mode", ["file"])[0]
+            chosen = _open_file_dialog(mode)
             self.reply(
                 json.dumps({"path": chosen}, ensure_ascii=False),
                 content_type="application/json; charset=utf-8",

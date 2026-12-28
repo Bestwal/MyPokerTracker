@@ -2,68 +2,61 @@ import re
 from core.allin_ev import calculate_allin_ev
 from core.poker_math import money, positions
 
-H_RE = re.compile(r"Poker Hand #(\w+): Hold'em No Limit \(\$([\d.,]+)/\$([\d.,]+)\) - (\S+ \S+)")
-T_RE = re.compile(r"Table '([^']+)' \d+-max Seat #(\d+) is the button")
-S_RE = re.compile(r"^Seat (\d+): (\S+) \(\$")
-A_RE = re.compile(
-    r"^(\S+): (posts small blind|posts big blind|posts missed blind|folds|checks|calls|bets|raises|shows)\b"
-    r"(?: \$([\d.,]+))?(?: to \$([\d.,]+))?"
+H_RE = re.compile(r"Poker(?:Stars)? Hand #(\w+): Hold'em No Limit \(\$([\d.,]+)/\$([\d.,]+)\) - (\S+ \S+)")
+TBL_RE = re.compile(r"Table '([^']+)' \d+-max Seat #(\d+) is the button")
+SEAT_RE = re.compile(r"Seat (\d+): (.+?) \(\$([\d.,]+) in chips\)")
+ACT_RE = re.compile(
+    r"^([^:\n]+): (posts small blind|posts big blind|posts missed blind|posts straddle|posts ante|folds|checks|calls|bets|raises|shows)"
+    r"(?: \$([\d.,]+))?(?: to \$([\d.,]+))?",
+    re.M,
 )
-SUMMARY_POT_RE = re.compile(r"Total pot \$([\d.,]+)\s*\|\s*Rake \$([\d.,]+)(.*)")
-EXTRA_FEE_RE = re.compile(r"(?:Jackpot|Bingo|Fortune|Tax|Cash\s*Drop)\s*\$([\d.,]+)", re.I)
-OPP_SHOW_LINE_RE = re.compile(r"^(.+?):\s*(?:shows|mucks)\s*\[([2-9TJQKA][shdc]\s+[2-9TJQKA][shdc])\]", re.M)
-OPP_SUMMARY_RE = re.compile(
-    r"^Seat\s+\d+:\s*(.+?)\s+(?:\([^)]*\)\s*)?(?:showed|mucked)\s*\[([2-9TJQKA][shdc]\s+[2-9TJQKA][shdc])\]",
+CARDS_RE = re.compile(r"Dealt to Hero \[([^\]]+)\]")
+RAKE_RE = re.compile(r"Total pot \$([\d.,]+) \| Rake \$([\d.,]+)(.*)")
+EXTRA_FEE_RE = re.compile(r"(?:Jackpot|Bingo|Fortune|Tax) \$([\d.,]+)")
+SHOW_RE = re.compile(r"^([^:\n]+): (?:shows|mucks) \[([2-9TJQKA][shdc] [2-9TJQKA][shdc])\]", re.M)
+SUMMARY_SHOW_RE = re.compile(
+    r"^Seat \d+: (.*?) (?:\([^)]*\) )?(?:showed|mucked) \[([2-9TJQKA][shdc] [2-9TJQKA][shdc])\]",
     re.M,
 )
 
+def extract_hand_id(chunk):
+    m = H_RE.match((chunk or "").lstrip())
+    return m.group(1) if m else None
+
 def extract_opp_cards(raw_text):
     seen = {}
-    for who, cards in OPP_SHOW_LINE_RE.findall(raw_text or ""):
-        w = who.strip()
-        if w != "Hero" and w not in seen:
-            seen[w] = cards.strip()
-    for who, cards in OPP_SUMMARY_RE.findall(raw_text or ""):
-        w = who.strip()
-        if w != "Hero" and w not in seen:
-            seen[w] = cards.strip()
+    for who, cards in SHOW_RE.findall(raw_text or ""):
+        if who != "Hero" and who not in seen:
+            seen[who] = cards
+    for who, cards in SUMMARY_SHOW_RE.findall(raw_text or ""):
+        if who != "Hero" and who not in seen:
+            seen[who] = cards
     return " | ".join(seen.values())
 
 def extract_total_rake(raw_text):
-    tp = SUMMARY_POT_RE.search(raw_text or "")
+    tp = RAKE_RE.search(raw_text or "")
     if not tp:
         return 0.0, 0.0
     total_pot = money(tp.group(1))
     total_rake = money(tp.group(2)) + sum(money(v) for v in EXTRA_FEE_RE.findall(tp.group(3)))
     return total_pot, total_rake
 
-def extract_hand_id(chunk):
-    m = H_RE.match(chunk.lstrip())
-    return m.group(1) if m else None
-
 def parse_ggpoker_hand(t, calculate_ev=True):
-    lines = t.strip().split("\n")
+    lines = [ln.strip() for ln in (t or "").strip().splitlines() if ln.strip()]
+    if len(lines) < 5:
+        return None
     m = H_RE.match(lines[0])
-    tm = T_RE.search(t)
-    if not m or not tm or "Dealt to Hero [" not in t:
+    tm = TBL_RE.match(lines[1])
+    cm = CARDS_RE.search(t)
+    if not m or not tm or not cm:
         return None
-    seats = {}
-    for line in lines:
-        if line.startswith("*** HOLE CARDS"):
-            break
-        seat_match = S_RE.match(line)
-        if seat_match:
-            seats[int(seat_match.group(1))] = seat_match.group(2)
-    hero_seat = next((k for k, v in seats.items() if v == "Hero"), None)
-    if hero_seat is None or len(seats) < 2:
-        return None
+    seats = {int(s): p for s, p, _ in SEAT_RE.findall(t.split("*** HOLE CARDS")[0])}
+    hero = next((k for k, v in seats.items() if v == "Hero"), None)
     button = int(tm.group(2))
-    if button not in seats:
+    if hero is None or len(seats) < 2 or button not in seats:
         return None
-    pos = positions(list(seats), button)[hero_seat]
-    cards_match = re.search(r"Dealt to Hero \[(.+?)\]", t)
-    cards = cards_match.group(1) if cards_match else ""
 
+    pos = positions(list(seats), button)[hero]
     inv = commit = coll = unc = 0.0
     pre, raises, folded = True, 0, False
     vpip = pfr = tb = tbo = f3 = f3o = flop = 0
@@ -78,17 +71,16 @@ def parse_ggpoker_hand(t, calculate_ev=True):
     }
     active = set(seats)
     ordered = sorted(seats)
-    if button in ordered:
-        bi = ordered.index(button)
-        post_order = ordered[bi + 1 :] + ordered[: bi + 1]
-    else:
-        post_order = ordered
+    bi = ordered.index(button)
+    post_order = ordered[bi + 1:] + ordered[:bi + 1]
+
+    sb_vals, bb_vals = [], []
 
     def hero_is_ip():
-        if hero_seat not in post_order:
+        if hero not in post_order:
             return False
-        hi = post_order.index(hero_seat)
-        return not any(seat in active for seat in post_order[hi + 1 :])
+        hi = post_order.index(hero)
+        return not any(seat in active for seat in post_order[hi + 1:])
 
     for line in lines:
         if line.startswith("*** SUMMARY"):
@@ -103,19 +95,24 @@ def parse_ggpoker_hand(t, calculate_ev=True):
         if line.startswith("*** RIVER"):
             commit, street, street_bet_seen = 0.0, "river", False
             continue
-        u = re.match(r"Uncalled bet \(\$([\d.,]+)\) returned to Hero", line)
-        if u:
-            unc += money(u.group(1))
+        if line.startswith("Uncalled bet ($") and line.endswith(") returned to Hero"):
+            unc += money(line.split("$")[1].split(")")[0])
             continue
-        c = re.match(r"Hero collected \$([\d.,]+)", line)
-        if c:
-            coll += money(c.group(1))
+        if line.startswith("Hero collected $"):
+            coll += money(line.split("$")[1].split()[0])
             continue
-        a = A_RE.match(line)
-        if not a:
+        am = ACT_RE.match(line)
+        if not am:
             continue
-        who, act, amt, to = a.groups()
-        amt, to = (money(amt) if amt else 0.0), (money(to) if to else 0.0)
+        who, act, amt_s, to_s = am.groups()
+        amt = money(amt_s) if amt_s else 0.0
+        to_amt = money(to_s) if to_s else 0.0
+
+        if act == "posts small blind" and amt > 0:
+            sb_vals.append(amt)
+        elif act == "posts big blind" and amt > 0:
+            bb_vals.append(amt)
+
         if act == "folds":
             if who == "Hero":
                 folded = True
@@ -127,8 +124,10 @@ def parse_ggpoker_hand(t, calculate_ev=True):
             if act in ("posts small blind", "posts big blind"):
                 inv += amt
                 commit = amt
-            elif act == "posts missed blind":
+            elif act in ("posts missed blind", "posts ante", "posts straddle"):
                 inv += amt
+                if act == "posts straddle":
+                    commit = amt
             elif act == "calls":
                 inv += amt
                 commit += amt
@@ -136,8 +135,8 @@ def parse_ggpoker_hand(t, calculate_ev=True):
                 inv += amt
                 commit = amt
             elif act == "raises":
-                inv += to - commit
-                commit = to
+                inv += to_amt - commit
+                commit = to_amt
             if pre and act in ("folds", "calls", "raises") and my_raise == 1 and raises == 2:
                 f3o = 1
                 f3 = 1 if act == "folds" else 0
@@ -176,19 +175,30 @@ def parse_ggpoker_hand(t, calculate_ev=True):
         if act == "shows":
             shows += 1
 
+    sb_hdr, bb_hdr = money(m.group(2)), money(m.group(3))
+    # Если в заголовке из H2N попал кэш-дроп/анте (например $0.25/$6.30 или $1.55/$0.50), берём реальные блайнды
+    if sb_hdr <= 0 or bb_hdr <= 0 or sb_hdr >= bb_hdr or (bb_hdr / sb_hdr) > 3.01:
+        if bb_vals:
+            bb_hdr = min(bb_vals)
+            sb_hdr = min(sb_vals) if sb_vals else round(bb_hdr / 2.0, 4)
+        else:
+            return None
+
+    cards = cm.group(1)
     raw = t.strip()
     total_pot, total_rake = extract_total_rake(raw)
-    rake = total_rake * (inv - unc) / total_pot if total_pot else 0.0
+    rake = total_rake * max(0.0, inv - unc) / total_pot if total_pot else 0.0
     net = round(coll - inv + unc, 2)
     ev_net = calculate_allin_ev(raw, cards, inv, unc) if calculate_ev else None
+
     result = dict(
         id=m.group(1),
         room="GGPoker",
         hero="Hero",
         ts=m.group(4),
         tbl=tm.group(1),
-        sb=money(m.group(2)),
-        bb=money(m.group(3)),
+        sb=sb_hdr,
+        bb=bb_hdr,
         pos=pos,
         cards=cards,
         opp_cards=extract_opp_cards(raw),
