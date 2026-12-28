@@ -60,34 +60,60 @@ function _rRect(ctx, x, y, w, h, r) {
 function _drawCard(ctx, code, x, y, w, h, alpha = 1) {
   ctx.save();
   ctx.globalAlpha = alpha;
-  _rRect(ctx, x, y, w, h, Math.max(3, w * 0.12));
+  const rad = Math.max(3, w * 0.12);
+  _rRect(ctx, x, y, w, h, rad);
+
   if (!code || code.length < 2) {
     ctx.fillStyle = '#991b1b';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+    ctx.lineWidth = 1.1;
     ctx.stroke();
     ctx.restore();
     return;
   }
+
   const r = code[0] === 'T' ? '10' : code[0];
   const s = code[1].toLowerCase();
   const suitSym = { s: '♠', h: '♥', d: '♦', c: '♣' }[s] || s;
-  const suitCol = { s: '#1e242b', h: '#dc2626', d: '#2563eb', c: '#16a34a' }[s] || '#1e242b';
+  const bgMap = {
+    d: ['#1b5eb8', '#154a94'],
+    s: ['#272a2e', '#17191c'],
+    h: ['#a82020', '#7d1515'],
+    c: ['#1d823b', '#14612b']
+  };
+  const [cTop, cBot] = bgMap[s] || bgMap.s;
 
-  ctx.fillStyle = '#ffffff';
+  const grad = ctx.createLinearGradient(x, y, x, y + h);
+  grad.addColorStop(0, cTop);
+  grad.addColorStop(1, cBot);
+  ctx.fillStyle = grad;
   ctx.fill();
-  ctx.strokeStyle = '#cbd5e1';
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.58)';
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  ctx.fillStyle = suitCol;
-  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffffff';
   ctx.textBaseline = 'middle';
-  ctx.font = '800 ' + Math.round(h * 0.34) + 'px -apple-system, Segoe UI, sans-serif';
-  ctx.fillText(r, x + w * 0.5, y + h * 0.27);
-  ctx.font = Math.round(h * 0.38) + 'px -apple-system, Segoe UI, sans-serif';
-  ctx.fillText(suitSym, x + w * 0.5, y + h * 0.68);
+
+  // Левый верхний угол: ранг и под ним масть
+  const tlX = x + w * 0.23;
+  const tlFont = Math.max(8, Math.round(h * 0.24));
+  ctx.textAlign = 'center';
+  ctx.font = '800 ' + (r === '10' ? Math.round(tlFont * 0.88) : tlFont) + 'px -apple-system, Segoe UI, sans-serif';
+  ctx.fillText(r, tlX, y + h * 0.20);
+
+  ctx.font = Math.max(8, Math.round(h * 0.23)) + 'px -apple-system, Segoe UI, sans-serif';
+  ctx.fillText(suitSym, tlX, y + h * 0.42);
+
+  // Крупный белый номинал в основной области карты (справа-снизу)
+  const bigScale = r === '10' ? 0.42 : 0.48;
+  const bigFont = Math.max(10, Math.round(h * bigScale));
+  ctx.font = '800 ' + bigFont + 'px -apple-system, Segoe UI, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(r, x + w * 0.60, y + h * 0.67);
+
   ctx.restore();
 }
 
@@ -347,7 +373,6 @@ function renderPokerCraftCanvas() {
     ctx.save();
     if (isFolded) ctx.globalAlpha = 0.65;
 
-    // Карты над боксом игрока (полностью открытые, ничем не перекрытые)
     const showCards = pEnd.cards && pEnd.cards.length === 2 && (isHero || pEnd.revealed);
     const cw = 30, ch = 40, cgap = 3;
     const cardsX = sx - (2 * cw + cgap) / 2;
@@ -360,7 +385,6 @@ function renderPokerCraftCanvas() {
       _drawCard(ctx, null, cardsX + cw + cgap, cardsY, cw, ch);
     }
 
-    // Плашка игрока
     const boxW = 136, boxH = 40;
     const bx = sx - boxW / 2;
     const by = sy + 2;
@@ -371,7 +395,6 @@ function renderPokerCraftCanvas() {
     ctx.lineWidth = isWin || isHero ? 2 : 1.2;
     ctx.stroke();
 
-    // Аккуратный бейдж WIN на правом верхнем углу рамки игрока (не закрывает карты)
     if (isWin) {
       _rRect(ctx, bx + boxW - 34, by - 9, 34, 15, 4);
       ctx.fillStyle = '#facc15';
@@ -405,7 +428,6 @@ function renderPokerCraftCanvas() {
     ctx.textAlign = 'center';
     ctx.fillText('$' + endStack.toFixed(2), sx, by + 30);
 
-    // Фишка дилера D
     if (pInit.is_btn) {
       const dx = xp < 50 ? bx + boxW + 12 : bx - 12;
       const dy = by + boxH / 2;
@@ -424,7 +446,6 @@ function renderPokerCraftCanvas() {
 
     ctx.restore();
 
-    // Фишки выигрыша на сукне стола перед победителем
     if (isWin) {
       const chipX = sx + (W / 2 - sx) * 0.36;
       const chipY = sy + (tblY + tblH / 2 - sy) * 0.44;
