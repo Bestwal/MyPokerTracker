@@ -27,9 +27,9 @@ def dashboard_view(
     with closing(connect_db()) as conn:
         rooms, heroes = get_profiles(conn)
         if not room:
-            room = rooms[0]
+            room = "GGPoker" if "GGPoker" in rooms else rooms[0]
         if not hero:
-            hero = heroes[0]
+            hero = "Hero" if "Hero" in heroes else heroes[0]
 
         all_rows = query_dashboard_tuples(
             conn, period=period, room=room, hero=hero, date_from=date_from, date_to=date_to
@@ -161,7 +161,6 @@ document.addEventListener('click', function(e) {
             "is_sel": is_sel,
         })
 
-    # Список всех доступных лимитов (от старшего к младшему) для выпадающего фильтра
     all_stakes_sorted = sorted(stake_items, key=lambda it: it["key"], reverse=True)
     valid_labels = {it["lbl"] for it in stake_items}
     selected_set = selected_set & valid_labels
@@ -172,7 +171,6 @@ document.addEventListener('click', function(e) {
         filtered_rows = []
         for it in visible_items:
             filtered_rows.extend(it["rows"])
-        filtered_rows.sort(key=lambda r: r[24])
     else:
         stake = ""
         visible_items = stake_items
@@ -185,7 +183,6 @@ document.addEventListener('click', function(e) {
 
     total = calculate_stats(filtered_rows) or calculate_stats(all_rows)
 
-    # Кнопка с выпадающим мульти-селектом лимитов
     dd_label = f"Лимиты: выбрано {len(selected_set)} ▾" if selected_set else "Лимиты: Все ▾"
     dd_btn_cls = "btn-link selected" if selected_set else "sec"
     dd_checks = []
@@ -250,7 +247,6 @@ document.addEventListener('click', function(e) {
     for it in visible_items:
         lbl = it["lbl"]
         is_sel = it["is_sel"]
-        # Клик по названию лимита в таблице переключает этот лимит в мульти-выборе
         next_set = set(selected_set)
         if lbl in next_set:
             next_set.remove(lbl)
