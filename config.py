@@ -26,8 +26,9 @@ PERIODS = [
 ]
 
 HAND_KEYS = [
-    "id", "room", "hero", "ts", "tbl", "sb", "bb", "pos", "cards", "net", "pot",
+    "id", "room", "hero", "ts", "tbl", "sb", "bb", "pos", "cards", "combo",
+    "opp_cards", "opp_combos", "stake_key", "net", "pot",
     "vpip", "pfr", "tb", "tbo", "f3", "f3o", "flop", "sd", "won", "rake",
     "cbf_ip", "cbf_ip_o", "cbf_oop", "cbf_oop_o",
-    "cbt_ip", "cbt_ip_o", "cbt_oop", "cbt_oop_o", "ev_net", "raw"
+    "cbt_ip", "cbt_ip_o", "cbt_oop", "cbt_oop_o", "ev_net", "allin_marked", "raw",
 ]

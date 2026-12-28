@@ -1,6 +1,6 @@
 import re
-from core.allin_ev import calculate_allin_ev
-from core.poker_math import money, positions
+from core.allin_ev import ALLIN_RE, calculate_allin_ev
+from core.poker_math import money, normalize_combo, positions, stake_label
 
 PK_HEAD_RE = re.compile(
     r"^Hand #(\w+)\s*-\s*Holdem\s*\(No Limit\)\s*-\s*\$([\d.,]+)/\$([\d.,]+)\s*-\s*(\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2})",
@@ -24,9 +24,20 @@ ACT_SUFFIX_RE = re.compile(
     re.I,
 )
 
+
+def _opp_combos(opp_cards_str):
+    out = []
+    for part in (opp_cards_str or "").split("|"):
+        c = normalize_combo(part.strip())
+        if c:
+            out.append(c)
+    return ",".join(out)
+
+
 def extract_pk_hand_id(chunk):
     m = PK_HEAD_RE.match((chunk or "").lstrip())
     return ("PK_" + m.group(1)) if m else None
+
 
 def extract_pk_opp_cards(raw_text, hero_name):
     seen = {}
@@ -39,6 +50,7 @@ def extract_pk_opp_cards(raw_text, hero_name):
         if w != hero_name and w not in seen:
             seen[w] = cards.strip()
     return " | ".join(seen.values())
+
 
 def parse_pokerking_hand(t, calculate_ev=True):
     lines = [ln.strip() for ln in (t or "").strip().splitlines() if ln.strip()]
@@ -237,17 +249,29 @@ def parse_pokerking_hand(t, calculate_ev=True):
     net = round(coll - inv + unc, 2)
     ev_net = calculate_allin_ev(raw, cards, inv, unc, hero_name=hero_name) if calculate_ev else None
 
+    hand_id = "PK_" + m.group(1)
+    sb_val = money(m.group(2))
+    bb_val = money(m.group(3))
+    combo = normalize_combo(cards) or ""
+    opp_cards = extract_pk_opp_cards(raw, hero_name)
+    opp_combos = _opp_combos(opp_cards)
+    stake_key = stake_label(sb_val, bb_val, tbl_name, hand_id)
+    allin_flag = 1 if ALLIN_RE.search(raw) else 0
+
     result = dict(
-        id="PK_" + m.group(1),
+        id=hand_id,
         room="PokerKing",
         hero=hero_name,
         ts=m.group(4),
         tbl=tbl_name,
-        sb=money(m.group(2)),
-        bb=money(m.group(3)),
+        sb=sb_val,
+        bb=bb_val,
         pos=pos,
         cards=cards,
-        opp_cards=extract_pk_opp_cards(raw, hero_name),
+        combo=combo,
+        opp_cards=opp_cards,
+        opp_combos=opp_combos,
+        stake_key=stake_key,
         net=net,
         pot=round(gross_pot, 2),
         vpip=vpip,
@@ -261,6 +285,7 @@ def parse_pokerking_hand(t, calculate_ev=True):
         won=int(coll > 0),
         rake=round(rake, 3),
         ev_net=ev_net,
+        allin_marked=allin_flag,
         raw=raw,
     )
     result.update(cbet)

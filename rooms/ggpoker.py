@@ -1,6 +1,6 @@
 import re
-from core.allin_ev import calculate_allin_ev
-from core.poker_math import money, positions
+from core.allin_ev import ALLIN_RE, calculate_allin_ev
+from core.poker_math import money, normalize_combo, positions, stake_label
 
 H_RE = re.compile(r"Poker(?:Stars)? Hand #(\w+): Hold'em No Limit \(\$([\d.,]+)/\$([\d.,]+)\) - (\S+ \S+)")
 TBL_RE = re.compile(r"Table '([^']+)' \d+-max Seat #(\d+) is the button")
@@ -19,9 +19,20 @@ SUMMARY_SHOW_RE = re.compile(
     re.M,
 )
 
+
+def _opp_combos(opp_cards_str):
+    out = []
+    for part in (opp_cards_str or "").split("|"):
+        c = normalize_combo(part.strip())
+        if c:
+            out.append(c)
+    return ",".join(out)
+
+
 def extract_hand_id(chunk):
     m = H_RE.match((chunk or "").lstrip())
     return m.group(1) if m else None
+
 
 def extract_opp_cards(raw_text):
     seen = {}
@@ -33,6 +44,7 @@ def extract_opp_cards(raw_text):
             seen[who] = cards
     return " | ".join(seen.values())
 
+
 def extract_total_rake(raw_text):
     tp = RAKE_RE.search(raw_text or "")
     if not tp:
@@ -40,6 +52,7 @@ def extract_total_rake(raw_text):
     total_pot = money(tp.group(1))
     total_rake = money(tp.group(2)) + sum(money(v) for v in EXTRA_FEE_RE.findall(tp.group(3)))
     return total_pot, total_rake
+
 
 def parse_ggpoker_hand(t, calculate_ev=True):
     lines = [ln.strip() for ln in (t or "").strip().splitlines() if ln.strip()]
@@ -195,17 +208,27 @@ def parse_ggpoker_hand(t, calculate_ev=True):
     net = round(coll - inv + unc, 2)
     ev_net = calculate_allin_ev(raw, cards, inv, unc) if calculate_ev else None
 
+    tbl_name = tm.group(1)
+    combo = normalize_combo(cards) or ""
+    opp_cards = extract_opp_cards(raw)
+    opp_combos = _opp_combos(opp_cards)
+    stake_key = stake_label(sb_hdr, bb_hdr, tbl_name, m.group(1))
+    allin_flag = 1 if ALLIN_RE.search(raw) else 0
+
     result = dict(
         id=m.group(1),
         room="GGPoker",
         hero="Hero",
         ts=m.group(4),
-        tbl=tm.group(1),
+        tbl=tbl_name,
         sb=sb_hdr,
         bb=bb_hdr,
         pos=pos,
         cards=cards,
-        opp_cards=extract_opp_cards(raw),
+        combo=combo,
+        opp_cards=opp_cards,
+        opp_combos=opp_combos,
+        stake_key=stake_key,
         net=net,
         pot=round(total_pot, 2),
         vpip=vpip,
@@ -219,6 +242,7 @@ def parse_ggpoker_hand(t, calculate_ev=True):
         won=int(coll > 0),
         rake=round(rake, 3),
         ev_net=ev_net,
+        allin_marked=allin_flag,
         raw=raw,
     )
     result.update(cbet)

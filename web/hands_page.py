@@ -3,25 +3,57 @@ import html
 from urllib.parse import parse_qs
 from config import PERIODS
 from core.poker_math import stake_label
-from database.db import connect_db, get_hand_by_id, get_profiles, query_rows
+from database.db import (
+    available_stakes, connect_db, count_hands, get_hand_by_id, get_profiles,
+    hands_totals, matrix_agg, prev_next_hand_ids, query_hands_page,
+)
 from replay.replayer import render_replayer_html
-from web.components import hand_matrix_html
-from web.hands_filter import ACTION_OPTIONS, RESULT_OPTIONS, filter_hands, get_available_stakes
+from web.components import hand_matrix_from_agg
+from web.hands_filter import ACTION_OPTIONS, RESULT_OPTIONS, parse_positions_str, parse_range_str
 from web.layout import build_url, cls, render_cards_badges, render_page, top_controls
 from web.pickers import (
-    RANGE_PICKER_JS,
-    legacy_to_range,
-    parse_positions_str,
-    parse_range_str,
-    pos_picker_widget,
-    range_picker_widget,
+    RANGE_PICKER_JS, legacy_to_range, pos_picker_widget, range_picker_widget,
 )
+
+PAGE_SIZE = 100
+
 
 def _nav_link(url, label):
     return "<a class='btn-link' href='%s'>%s</a>" % (html.escape(url, quote=True), label)
 
+
+def _list_params(room, hero, period, date_from, date_to, ts_from, ts_to,
+                 pos_param, act, res, hr_param, or_param, stake, sort_by, sort_dir, matrix):
+    return dict(
+        room=room, hero=hero, period=period, date_from=date_from, date_to=date_to,
+        ts_from=ts_from, ts_to=ts_to, pos=pos_param, act=act, res=res,
+        hr=hr_param, **{"or": or_param},
+        stake=stake, sort=sort_by, dir=sort_dir, matrix=matrix,
+    )
+
+
+def _nav_for_hand(current_id, room, hero, period, date_from, date_to, ts_from, ts_to,
+                  pos_param, act, res, hr_param, or_param, stake, sort_by, sort_dir,
+                  matrix, page):
+    with closing(connect_db()) as conn:
+        prev_id, next_id = prev_next_hand_ids(
+            conn, current_id, room=room, hero=hero, period=period,
+            date_from=date_from, date_to=date_to, ts_from=ts_from, ts_to=ts_to,
+            sort_by=sort_by, sort_dir=sort_dir,
+        )
+    back = build_url("/hands", **_list_params(
+        room, hero, period, date_from, date_to, ts_from, ts_to,
+        pos_param, act, res, hr_param, or_param, stake, sort_by, sort_dir, matrix,
+    ), page=page)
+    nav = []
+    if prev_id:
+        nav.append(_nav_link(build_url("/hand", id=prev_id, back=back), "← Предыдущая раздача"))
+    if next_id:
+        nav.append(_nav_link(build_url("/hand", id=next_id, back=back), "Следующая раздача →"))
+    return "<nav aria-label='Раздачи'>%s</nav>" % " ".join(nav)
+
+
 def hands_view(q, current_id=None):
-    page_size = 100
     try:
         page = max(1, int(q.get("page", ["1"])[0]))
     except ValueError:
@@ -66,55 +98,54 @@ def hands_view(q, current_id=None):
         rooms, heroes = get_profiles(conn)
         room = q.get("room", [rooms[0]])[0]
         hero = q.get("hero", [heroes[0]])[0]
-        rows = query_rows(
-            conn, period=period, room=room, hero=hero, desc=sort_dir == "desc",
-            date_from=date_from, date_to=date_to, ts_from=ts_from, ts_to=ts_to, sort_by=sort_by
+
+    if current_id is not None:
+        return _nav_for_hand(
+            current_id, room, hero, period, date_from, date_to, ts_from, ts_to,
+            pos_param, act, res, hr_param, or_param, stake, sort_by, sort_dir,
+            matrix, page,
         )
+
+    filters = dict(
+        room=room, hero=hero, period=period, date_from=date_from, date_to=date_to,
+        ts_from=ts_from, ts_to=ts_to, stake=stake, positions=selected_positions,
+        action=act, result=res, hero_range=hero_range, opp_range=opp_range,
+    )
+
+    with closing(connect_db()) as conn:
+        total_n = count_hands(conn, **filters)
+        page_count = max(1, (total_n + PAGE_SIZE - 1) // PAGE_SIZE)
+        page = min(page, page_count)
+        offset = (page - 1) * PAGE_SIZE
+
+        rows = query_hands_page(
+            conn, **filters, sort_by=sort_by, sort_dir=sort_dir,
+            limit=PAGE_SIZE, offset=offset,
+        )
+        totals = hands_totals(conn, **filters)
+        available = available_stakes(
+            conn, room=room, hero=hero, period=period,
+            date_from=date_from, date_to=date_to,
+            ts_from=ts_from, ts_to=ts_to,
+        )
+        agg = matrix_agg(conn, **filters) if (matrix in ("profit", "ev") and total_n) else {}
+
         extra_h = {
-            "pos": pos_param, "act": act, "res": res, "hr": hr_param, "or": or_param,
-            "sort": sort_by, "dir": sort_dir, "matrix": matrix
+            "pos": pos_param, "act": act, "res": res, "hr": hr_param,
+            "or": or_param, "sort": sort_by, "dir": sort_dir, "matrix": matrix,
         }
         controls = top_controls(
             conn, period, room, hero, "/hands", "$", stake, matrix,
-            date_from=date_from, date_to=date_to, extra_hidden=extra_h
+            date_from=date_from, date_to=date_to, extra_hidden=extra_h,
+            rooms=rooms, heroes=heroes,
         )
-
-    available_stakes = get_available_stakes(rows, stake)
-    rows = filter_hands(
-        rows, stake=stake, hero_range=hero_range, opp_range=opp_range,
-        positions=selected_positions, act=act, res=res
-    )
-
-    list_params = dict(
-        room=room, hero=hero, period=period, date_from=date_from, date_to=date_to,
-        ts_from=ts_from, ts_to=ts_to, pos=pos_param, act=act, res=res, hr=hr_param, **{"or": or_param},
-        stake=stake, sort=sort_by, dir=sort_dir, matrix=matrix
-    )
-    page_count = max(1, (len(rows) + page_size - 1) // page_size)
-    page = min(page, page_count)
-    start = (page - 1) * page_size
-    stop = min(start + page_size, len(rows))
-
-    def hand_href(index):
-        return build_url(
-            "/hand", id=rows[index]["id"],
-            back=build_url("/hands", **list_params, page=index // page_size + 1),
-        )
-
-    if current_id is not None:
-        for index, row in enumerate(rows):
-            if row["id"] == current_id:
-                prev = _nav_link(hand_href(index - 1), "← Предыдущая раздача") if index else ""
-                next_link = _nav_link(hand_href(index + 1), "Следующая раздача →") if index + 1 < len(rows) else ""
-                return "<nav aria-label='Раздачи'>%s %s</nav>" % (prev, next_link)
-        return ""
 
     opt = lambda v, t, cur: "<option value='%s'%s>%s</option>" % (
         html.escape(v, quote=True),
         " selected" if v == cur else "",
         html.escape(t),
     )
-    stake_opts = opt("", "Все лимиты", stake) + "".join(opt(st, st, stake) for st in available_stakes)
+    stake_opts = opt("", "Все лимиты", stake) + "".join(opt(st, st, stake) for st, _ in available)
     pos_picker = pos_picker_widget(selected_positions)
     hero_picker = range_picker_widget("hr", "Карты Hero", hero_range, "sel-hero")
     opp_picker = range_picker_widget("or", "Карты Опп", opp_range, "sel-opp")
@@ -164,13 +195,16 @@ def hands_view(q, current_id=None):
         next_dir = ("asc" if sort_dir == "desc" else "desc") if is_act else "desc"
         arrow = (" ▼" if sort_dir == "desc" else " ▲") if is_act else " ↕"
         href = build_url(
-            "/hands", room=room, hero=hero, period=period, date_from=date_from, date_to=date_to,
-            ts_from=ts_from, ts_to=ts_to, pos=pos_param, act=act, res=res, hr=hr_param, **{"or": or_param},
-            stake=stake, sort=col_key, dir=next_dir, matrix=matrix
+            "/hands",
+            **_list_params(
+                room, hero, period, date_from, date_to, ts_from, ts_to,
+                pos_param, act, res, hr_param, or_param, stake,
+                col_key, next_dir, matrix,
+            ),
         )
         cls_s = "sort-link active" if is_act else "sort-link"
         return "<th><a class='%s' href='%s'>%s%s</a></th>" % (
-            cls_s, html.escape(href, quote=True), html.escape(title), arrow
+            cls_s, html.escape(href, quote=True), html.escape(title), arrow,
         )
 
     thead = (
@@ -185,6 +219,17 @@ def hands_view(q, current_id=None):
         )
     )
 
+    list_params = _list_params(
+        room, hero, period, date_from, date_to, ts_from, ts_to,
+        pos_param, act, res, hr_param, or_param, stake, sort_by, sort_dir, matrix,
+    )
+
+    def hand_href(row):
+        return build_url(
+            "/hand", id=row["id"],
+            back=build_url("/hands", **list_params, page=page),
+        )
+
     pager = "<nav aria-label='Страницы раздач'>"
     if page > 1:
         pager += _nav_link(build_url("/hands", **list_params, page=page - 1), "← Назад")
@@ -193,32 +238,32 @@ def hands_view(q, current_id=None):
         pager += _nav_link(build_url("/hands", **list_params, page=page + 1), "Далее →")
     pager += "</nav>"
 
-    trs = "".join(
-        "<tr class='hand-row' onclick=\"window.location='%s'\">"
-        "<td><a href='%s'>%s</a></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td>"
-        "<td>$%.2f <span class='mut'>(%.1f bb)</span></td>"
-        "<td class=%s>$%+.2f</td><td class=%s>%s</td></tr>"
-        % (
-            html.escape(hand_href(index), quote=True),
-            html.escape(hand_href(index), quote=True),
-            html.escape(r["ts"]),
-            html.escape(stake_label(r["sb"] or 0.0, r["bb"] or 0.0, r["tbl"], r["id"])),
-            html.escape(r["pos"]),
-            render_cards_badges(r["cards"]),
-            render_cards_badges(r["opp_cards"]),
-            r["pot"] or 0.0,
-            ((r["pot"] or 0.0) / r["bb"]) if r["bb"] else 0.0,
-            cls(r["net"]),
-            r["net"] or 0.0,
-            cls(r["ev_net"]) if r["ev_net"] is not None else "mut",
-            ("$%+.2f" % r["ev_net"]) if r["ev_net"] is not None else "—",
+    trs = []
+    for r in rows:
+        href = hand_href(r)
+        ev_str = ("$%+.2f" % r["ev_net"]) if r["ev_net"] is not None else "—"
+        ev_cls = cls(r["ev_net"]) if r["ev_net"] is not None else "mut"
+        bb_val = r["bb"] or 0.0
+        pot_val = r["pot"] or 0.0
+        pot_bb = (pot_val / bb_val) if bb_val else 0.0
+        trs.append(
+            "<tr class='hand-row' onclick=\"window.location='%s'\">"
+            "<td><a href='%s'>%s</a></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td>"
+            "<td>$%.2f <span class='mut'>(%.1f bb)</span></td>"
+            "<td class=%s>$%+.2f</td><td class=%s>%s</td></tr>"
+            % (
+                html.escape(href, quote=True),
+                html.escape(href, quote=True),
+                html.escape(r["ts"] or ""),
+                html.escape(r["stake_key"] or ""),
+                html.escape(r["pos"] or ""),
+                render_cards_badges(r["cards"]),
+                render_cards_badges(r["opp_cards"]),
+                pot_val, pot_bb,
+                cls(r["net"] or 0.0), r["net"] or 0.0,
+                ev_cls, ev_str,
+            )
         )
-        for index, r in enumerate(rows[start:stop], start)
-    )
-
-    total_net = sum((r["net"] or 0.0) for r in rows)
-    total_ev = sum((r["ev_net"] if r["ev_net"] is not None else (r["net"] or 0.0)) for r in rows)
-    n_rows = len(rows)
 
     tfoot = (
         "<tfoot><tr class='total-row'>"
@@ -228,11 +273,11 @@ def hands_view(q, current_id=None):
         "<td class='%s'>$%+.2f</td>"
         "</tr></tfoot>"
         % (
-            n_rows,
-            cls(total_net), total_net,
-            cls(total_ev), total_ev,
+            totals["n"],
+            cls(totals["net"]), totals["net"],
+            cls(totals["ev"]), totals["ev"],
         )
-    ) if rows else ""
+    ) if totals["n"] else ""
 
     p_href = build_url("/hands", **dict(list_params, page=page, matrix="" if matrix == "profit" else "profit"))
     ev_href = build_url("/hands", **dict(list_params, page=page, matrix="" if matrix == "ev" else "ev"))
@@ -251,25 +296,26 @@ def hands_view(q, current_id=None):
     ) if rows else ""
 
     matrix_block = ""
-    if rows and matrix in ("profit", "ev"):
-        matrix_block = hand_matrix_html(
-            rows, mode=matrix, room=room, hero=hero, period=period,
-            stake=stake, date_from=date_from, date_to=date_to
+    if matrix in ("profit", "ev") and totals["n"] > 0:
+        matrix_block = hand_matrix_from_agg(
+            agg, mode=matrix, room=room, hero=hero, period=period,
+            stake=stake, date_from=date_from, date_to=date_to,
         )
 
     summary_badge = (
         " · Профит: <span class='%s'>$%+.2f</span> · EV: <span class='%s'>$%+.2f</span>"
-        % (cls(total_net), total_net, cls(total_ev), total_ev)
-        if rows else ""
+        % (cls(totals["net"]), totals["net"], cls(totals["ev"]), totals["ev"])
+        if totals["n"] else ""
     )
+
     return render_page(
         "<h2>Раздачи (%d%s)</h2>%s"
         "<div class='sessions-scroll' style='max-height:498px'><table>%s<tbody>%s</tbody>%s</table></div>"
         "%s%s%s%s"
         % (
-            len(rows), summary_badge, form,
-            thead, trs, tfoot,
-            pager, matrix_controls, matrix_block, RANGE_PICKER_JS
+            totals["n"], summary_badge, form,
+            thead, "".join(trs), tfoot,
+            pager, matrix_controls, matrix_block, RANGE_PICKER_JS,
         ),
         room=room,
         hero=hero,
@@ -279,6 +325,7 @@ def hands_view(q, current_id=None):
         date_to=date_to,
     )
 
+
 def hand_view(hid, back_url="/hands"):
     back_filters = parse_qs(back_url.partition("?")[2]) if back_url.startswith("/hands?") else {}
     back_url = build_url("/hands", **{key: values[0] for key, values in back_filters.items()})
@@ -286,11 +333,11 @@ def hand_view(hid, back_url="/hands"):
     if not r:
         return render_page("<p>Раздача не найдена.</p>", active_tab="hands")
     header = "<h2>%s · %s · %s · %s <span class=%s>$%+.2f</span></h2>" % (
-        html.escape(r["ts"]),
-        html.escape(stake_label(r["sb"] or 0.0, r["bb"] or 0.0, r["tbl"], r["id"])),
-        html.escape(r["pos"]),
+        html.escape(r["ts"] or ""),
+        html.escape(r["stake_key"] or stake_label(r["sb"] or 0.0, r["bb"] or 0.0, r["tbl"] or "", r["id"])),
+        html.escape(r["pos"] or ""),
         render_cards_badges(r["cards"]),
-        cls(r["net"]),
+        cls(r["net"] or 0.0),
         r["net"] or 0.0,
     )
     nav = hands_view(back_filters, current_id=hid) if back_filters else ""

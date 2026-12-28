@@ -7,11 +7,11 @@ import sqlite3
 import zipfile
 from config import DB_PATH, HAND_KEYS, ORDER, PERIODS
 from core.allin_ev import ALLIN_RE
-from core.poker_math import money
+from core.poker_math import money, normalize_combo, stake_label
 from rooms.ggpoker import extract_hand_id, extract_opp_cards, extract_total_rake, parse_ggpoker_hand
 from rooms.pokerking import extract_pk_hand_id, parse_pokerking_hand
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DERIVED_VERSION = 2
 
 POT_RE = re.compile(r"Total pot \$([\d.,]+)")
@@ -23,18 +23,10 @@ HERO_ACT_RE = re.compile(
 )
 SPLIT_HANDS_RE = re.compile(r"(?m)^(?=(?:Poker|PokerStars) Hand #|Hand #\d+\s*-)")
 
-_DASH_CACHE = {}
 
-def clear_dashboard_cache():
-    _DASH_CACHE.clear()
-
-def get_dash_cache(key):
-    return _DASH_CACHE.get(key)
-
-def set_dash_cache(key, val):
-    if len(_DASH_CACHE) > 24:
-        _DASH_CACHE.clear()
-    _DASH_CACHE[key] = val
+# ---------------------------------------------------------------------------
+# Парсинг / утилиты
+# ---------------------------------------------------------------------------
 
 def _parse_any_hand(chunk, calculate_ev=True):
     s = (chunk or "").lstrip()
@@ -44,11 +36,13 @@ def _parse_any_hand(chunk, calculate_ev=True):
         return parse_ggpoker_hand(s, calculate_ev=calculate_ev)
     return None
 
+
 def _extract_any_hand_id(chunk):
     s = (chunk or "").lstrip()
     if s.startswith("Hand #"):
         return extract_pk_hand_id(s)
     return extract_hand_id(s)
+
 
 def _calc_hero_rake_from_raw(raw):
     total_pot, total_rake = extract_total_rake(raw)
@@ -86,19 +80,21 @@ def _calc_hero_rake_from_raw(raw):
                 commit = to_amt
     return round(total_rake * max(0.0, inv - unc) / total_pot, 3)
 
-def connect_db():
-    c = sqlite3.connect(DB_PATH, timeout=30.0)
-    c.row_factory = sqlite3.Row
-    c.execute("CREATE INDEX IF NOT EXISTS idx_hands_hero ON hands(hero)")
-    c.execute("CREATE INDEX IF NOT EXISTS idx_hands_room_hero ON hands(room, hero)")
-    if c.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION:
-        return c
-    c.execute("PRAGMA journal_mode=WAL")
-    c.execute("PRAGMA synchronous=NORMAL")
-    c.execute("BEGIN IMMEDIATE")
-    if c.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION:
-        c.commit()
-        return c
+
+def _opp_combos_from_str(opp_cards_str):
+    out = []
+    for part in (opp_cards_str or "").split("|"):
+        c = normalize_combo(part.strip())
+        if c:
+            out.append(c)
+    return ",".join(out)
+
+
+# ---------------------------------------------------------------------------
+# Схема / миграция
+# ---------------------------------------------------------------------------
+
+def _create_base_table(c):
     c.execute(
         "CREATE TABLE IF NOT EXISTS hands(id TEXT PRIMARY KEY, room TEXT DEFAULT 'GGPoker', hero TEXT DEFAULT 'Hero',"
         " ts TEXT, tbl TEXT, sb REAL, bb REAL, pos TEXT,"
@@ -107,59 +103,147 @@ def connect_db():
         " cbf_oop_o INT DEFAULT 0, cbt_ip INT DEFAULT 0, cbt_ip_o INT DEFAULT 0, cbt_oop INT DEFAULT 0,"
         " cbt_oop_o INT DEFAULT 0, ev_net REAL, raw TEXT)"
     )
-    existing = {r[1] for r in c.execute("PRAGMA table_info(hands)")}
-    additions = {
-        "room": "TEXT DEFAULT 'GGPoker'",
-        "hero": "TEXT DEFAULT 'Hero'",
-        "sb": "REAL",
-        "pot": "REAL",
-        "opp_cards": "TEXT",
-        "rake_v2": "INT DEFAULT 0",
-        "derived_version": "INT NOT NULL DEFAULT 0",
-        "allin_marked": "INT NOT NULL DEFAULT 0",
-        "cbf_ip": "INT DEFAULT 0",
-        "cbf_ip_o": "INT DEFAULT 0",
-        "cbf_oop": "INT DEFAULT 0",
-        "cbf_oop_o": "INT DEFAULT 0",
-        "cbt_ip": "INT DEFAULT 0",
-        "cbt_ip_o": "INT DEFAULT 0",
-        "cbt_oop": "INT DEFAULT 0",
-        "cbt_oop_o": "INT DEFAULT 0",
-        "ev_net": "REAL",
-    }
-    for name, decl in additions.items():
-        if name not in existing:
-            c.execute("ALTER TABLE hands ADD COLUMN %s %s" % (name, decl))
 
-    c.execute("UPDATE hands SET room='GGPoker' WHERE room IS NULL OR room=''")
-    c.execute("UPDATE hands SET hero='Hero' WHERE hero IS NULL OR hero=''")
-    c.execute("UPDATE hands SET sb=ROUND(bb/2.0, 4) WHERE sb IS NULL AND bb IS NOT NULL")
 
-    missing_pot = c.execute("SELECT id, raw FROM hands WHERE pot IS NULL").fetchall()
-    if missing_pot:
-        pot_updates = []
-        for row in missing_pot:
-            m = POT_RE.search(row["raw"] or "")
-            pot_updates.append((round(money(m.group(1)), 2) if m else 0.0, row["id"]))
-        c.executemany("UPDATE hands SET pot=? WHERE id=?", pot_updates)
+def _ensure_schema(c):
+    ver = c.execute("PRAGMA user_version").fetchone()[0]
+    if ver >= SCHEMA_VERSION:
+        return
+    print("[schema] миграция: старт", flush=True)
+    c.execute("BEGIN IMMEDIATE")
+    try:
+        existing = {r[1] for r in c.execute("PRAGMA table_info(hands)")}
+        additions = {
+            "room": "TEXT DEFAULT 'GGPoker'",
+            "hero": "TEXT DEFAULT 'Hero'",
+            "sb": "REAL",
+            "pot": "REAL",
+            "opp_cards": "TEXT",
+            "opp_combos": "TEXT",
+            "stake_key": "TEXT",
+            "combo": "TEXT",
+            "rake_v2": "INT DEFAULT 0",
+            "derived_version": "INT NOT NULL DEFAULT 0",
+            "allin_marked": "INT NOT NULL DEFAULT 0",
+            "cbf_ip": "INT DEFAULT 0",
+            "cbf_ip_o": "INT DEFAULT 0",
+            "cbf_oop": "INT DEFAULT 0",
+            "cbf_oop_o": "INT DEFAULT 0",
+            "cbt_ip": "INT DEFAULT 0",
+            "cbt_ip_o": "INT DEFAULT 0",
+            "cbt_oop": "INT DEFAULT 0",
+            "cbt_oop_o": "INT DEFAULT 0",
+            "ev_net": "REAL",
+        }
+        for name, decl in additions.items():
+            if name not in existing:
+                c.execute("ALTER TABLE hands ADD COLUMN %s %s" % (name, decl))
 
-    need_rake = c.execute("SELECT id, raw FROM hands WHERE rake_v2 IS NULL OR rake_v2 = 0").fetchall()
-    if need_rake:
-        rake_updates = [(_calc_hero_rake_from_raw(row["raw"] or ""), row["id"]) for row in need_rake]
-        c.executemany("UPDATE hands SET rake=?, rake_v2=1 WHERE id=?", rake_updates)
+        c.execute("UPDATE hands SET room='GGPoker' WHERE room IS NULL OR room=''")
+        c.execute("UPDATE hands SET hero='Hero' WHERE hero IS NULL OR hero=''")
+        c.execute("UPDATE hands SET sb=ROUND(bb/2.0, 4) WHERE sb IS NULL AND bb IS NOT NULL")
 
-    missing_opp = c.execute("SELECT id, raw FROM hands WHERE opp_cards IS NULL").fetchall()
-    if missing_opp:
-        opp_updates = [(extract_opp_cards(row["raw"] or ""), row["id"]) for row in missing_opp]
-        c.executemany("UPDATE hands SET opp_cards=? WHERE id=?", opp_updates)
+        def _batch_by_rowid(select_sql, select_params, process_fn, update_sql):
+            has_where = " WHERE " in select_sql
+            last = None
+            while True:
+                if last is None:
+                    rows = c.execute(select_sql + " ORDER BY rowid LIMIT 5000", select_params).fetchall()
+                else:
+                    clause = (" AND " if has_where else " WHERE ") + "rowid > ?"
+                    rows = c.execute(select_sql + clause + " ORDER BY rowid LIMIT 5000",
+                                     list(select_params) + [last]).fetchall()
+                if not rows:
+                    break
+                upd = [process_fn(r) for r in rows]
+                c.executemany(update_sql, upd)
+                last = rows[-1]["rowid"]
+                print(f"[schema]   ...обработано {last}", flush=True)
 
-    c.execute("CREATE INDEX IF NOT EXISTS idx_hands_ts ON hands(ts)")
-    c.execute("CREATE INDEX IF NOT EXISTS idx_hands_profile ON hands(room, hero, ts)")
-    c.execute("CREATE INDEX IF NOT EXISTS idx_hands_hero ON hands(hero)")
-    c.execute("CREATE INDEX IF NOT EXISTS idx_hands_room_hero ON hands(room, hero)")
-    c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-    c.commit()
+        print("[schema] pot...", flush=True)
+        _batch_by_rowid(
+            "SELECT rowid, id, raw FROM hands WHERE pot IS NULL",
+            [],
+            lambda r: (round(money(m.group(1)), 2) if (m := POT_RE.search(r["raw"] or "")) else 0.0, r["id"]),
+            "UPDATE hands SET pot=? WHERE id=?",
+        )
+
+        print("[schema] rake...", flush=True)
+        _batch_by_rowid(
+            "SELECT rowid, id, raw FROM hands WHERE rake_v2 IS NULL OR rake_v2 = 0",
+            [],
+            lambda r: (_calc_hero_rake_from_raw(r["raw"] or ""), r["id"]),
+            "UPDATE hands SET rake=?, rake_v2=1 WHERE id=?",
+        )
+
+        print("[schema] opp_cards...", flush=True)
+        _batch_by_rowid(
+            "SELECT rowid, id, raw FROM hands WHERE opp_cards IS NULL",
+            [],
+            lambda r: (extract_opp_cards(r["raw"] or ""), r["id"]),
+            "UPDATE hands SET opp_cards=? WHERE id=?",
+        )
+
+        print("[schema] combo...", flush=True)
+        _batch_by_rowid(
+            "SELECT rowid, id, cards FROM hands",
+            [],
+            lambda r: (normalize_combo(r["cards"] or "") or "", r["id"]),
+            "UPDATE hands SET combo=? WHERE id=?",
+        )
+
+        print("[schema] opp_combos...", flush=True)
+        _batch_by_rowid(
+            "SELECT rowid, id, opp_cards FROM hands",
+            [],
+            lambda r: (_opp_combos_from_str(r["opp_cards"] or ""), r["id"]),
+            "UPDATE hands SET opp_combos=? WHERE id=?",
+        )
+
+        print("[schema] stake_key...", flush=True)
+        _batch_by_rowid(
+            "SELECT rowid, id, sb, bb, tbl FROM hands",
+            [],
+            lambda r: (stake_label(r["sb"] or 0.0, r["bb"] or 0.0, r["tbl"] or "", r["id"]), r["id"]),
+            "UPDATE hands SET stake_key=? WHERE id=?",
+        )
+
+        print("[schema] allin_marked (bulk)...", flush=True)
+        c.execute("UPDATE hands SET allin_marked=1 WHERE allin_marked=0")
+
+        print("[schema] индексы...", flush=True)
+        c.execute("CREATE INDEX IF NOT EXISTS idx_hands_ts ON hands(ts)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_hands_profile ON hands(room, hero, ts)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_hands_hero ON hands(hero)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_hands_room_hero ON hands(room, hero)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_hands_combo ON hands(combo)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_hands_opp_combos ON hands(opp_combos)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_hands_stake ON hands(stake_key)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_hands_derived ON hands(derived_version)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_hands_allin ON hands(allin_marked)")
+
+        c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        c.commit()
+        print("[schema] миграция: готово", flush=True)
+    except Exception:
+        c.rollback()
+        raise
+
+
+def connect_db():
+    c = sqlite3.connect(DB_PATH, timeout=30.0)
+    c.row_factory = sqlite3.Row
+    c.execute("PRAGMA journal_mode=WAL")
+    c.execute("PRAGMA synchronous=NORMAL")
+    c.execute("PRAGMA busy_timeout=30000")
+    _create_base_table(c)
+    _ensure_schema(c)
     return c
+
+
+# ---------------------------------------------------------------------------
+# Профили
+# ---------------------------------------------------------------------------
 
 def get_profiles(conn):
     rooms = [
@@ -176,17 +260,12 @@ def get_profiles(conn):
         heroes = ["Hero"]
     return rooms, heroes
 
-def _build_period_where(period="24h", room="", hero="", date_from="", date_to="", ts_from="", ts_to=""):
-    if period not in dict(PERIODS) and period != "custom":
-        period = "24h"
-    where, params = [], []
-    if room and room != "ALL":
-        where.append("room = ?")
-        params.append(room)
-    if hero and hero != "ALL":
-        where.append("hero = ?")
-        params.append(hero)
 
+# ---------------------------------------------------------------------------
+# Общие фильтры (SQL)
+# ---------------------------------------------------------------------------
+
+def _ts_range_clause(where, params, period, date_from, date_to, ts_from="", ts_to=""):
     if ts_from or ts_to:
         if ts_from:
             where.append("ts >= ?")
@@ -211,67 +290,93 @@ def _build_period_where(period="24h", room="", hero="", date_from="", date_to=""
             start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         where.append("ts >= ?")
         params.append(start.strftime("%Y/%m/%d %H:%M:%S"))
+
+
+def _build_where(room, hero, period, date_from, date_to, ts_from="", ts_to="",
+                 stake="", positions=None, action="", result="",
+                 hero_range=None, opp_range=None):
+    where, params = [], []
+    if room and room != "ALL":
+        where.append("room = ?")
+        params.append(room)
+    if hero and hero != "ALL":
+        where.append("hero = ?")
+        params.append(hero)
+    _ts_range_clause(where, params, period, date_from, date_to, ts_from, ts_to)
+
+    if stake:
+        keys = [k for k in stake.split("||") if k]
+        if keys:
+            where.append("stake_key IN (" + ",".join("?" * len(keys)) + ")")
+            params.extend(keys)
+
+    if positions:
+        where.append("pos IN (" + ",".join("?" * len(positions)) + ")")
+        params.extend(positions)
+
+    if action == "pfr":
+        where.append("pfr = 1")
+    elif action == "call_open":
+        where.append("vpip = 1 AND pfr = 0 AND tb = 0")
+    elif action == "3bet":
+        where.append("tb = 1")
+    elif action == "call_3bet":
+        where.append("pfr = 1 AND f3o = 1 AND f3 = 0 AND tb = 0")
+    elif action == "fold_3bet":
+        where.append("f3 = 1")
+    elif action == "4bet":
+        where.append("pfr = 1 AND tb = 1 AND f3o = 1")
+
+    if result == "won":
+        where.append("net > 0")
+    elif result == "lost":
+        where.append("net < 0")
+    elif result == "big":
+        where.append("bb > 0 AND ABS(net) >= 20 * bb")
+    elif result == "sd":
+        where.append("sd = 1")
+    elif result == "ev":
+        where.append("ev_net IS NOT NULL")
+
+    if hero_range:
+        combos = sorted(hero_range)
+        where.append("combo IN (" + ",".join("?" * len(combos)) + ")")
+        params.extend(combos)
+
+    if opp_range:
+        combos = sorted(opp_range)
+        ors = []
+        for cb in combos:
+            ors.append("(',' || COALESCE(opp_combos,'') || ',') LIKE ?")
+            params.append("%," + cb + ",%")
+        where.append("(" + " OR ".join(ors) + ")")
+
     return where, params
 
-def query_dashboard_grouped(conn, period="24h", room="", hero="", date_from="", date_to=""):
-    where, params = _build_period_where(period, room, hero, date_from, date_to)
-    w_sql = (" WHERE " + " AND ".join(where)) if where else ""
-    sql = f"""
-        SELECT
-            COALESCE(bb, 0.0) AS bb_v,
-            COALESCE(sb, 0.0) AS sb_v,
-            (CASE WHEN LOWER(COALESCE(tbl,'')) LIKE '%rush%' OR LOWER(COALESCE(tbl,'')) LIKE '%blitz%' OR UPPER(id) LIKE 'RC%' THEN 1 ELSE 0 END) AS is_rush,
-            (CASE WHEN UPPER(id) LIKE 'PK_%' THEN 1 ELSE 0 END) AS is_pk,
-            COALESCE(pos, '—') AS pos_v,
-            COUNT(*) AS n,
-            SUM(COALESCE(net, 0.0)) AS net_sum,
-            SUM(CASE WHEN ev_net IS NOT NULL THEN ev_net - COALESCE(net, 0.0) ELSE 0.0 END) AS ev_diff,
-            SUM(COALESCE(rake, 0.0)) AS rake_sum,
-            SUM(CASE WHEN bb > 0 THEN COALESCE(net, 0.0) / bb ELSE 0.0 END) AS bb_net,
-            SUM(CASE WHEN bb > 0 THEN COALESCE(ev_net, COALESCE(net, 0.0)) / bb ELSE 0.0 END) AS bb_ev,
-            SUM(CASE WHEN bb > 0 THEN COALESCE(rake, 0.0) / bb ELSE 0.0 END) AS bb_rake,
-            SUM(CASE WHEN bb > 0 AND sd = 1 THEN COALESCE(net, 0.0) / bb ELSE 0.0 END) AS bb_sd,
-            SUM(CASE WHEN bb > 0 AND COALESCE(sd, 0) = 0 THEN COALESCE(net, 0.0) / bb ELSE 0.0 END) AS bb_nsd,
-            SUM(COALESCE(vpip, 0)),
-            SUM(COALESCE(pfr, 0)),
-            SUM(COALESCE(tb, 0)),
-            SUM(COALESCE(tbo, 0)),
-            SUM(COALESCE(f3, 0)),
-            SUM(COALESCE(f3o, 0)),
-            SUM(COALESCE(flop, 0)),
-            SUM(COALESCE(sd, 0)),
-            SUM(CASE WHEN flop = 1 THEN COALESCE(won, 0) ELSE 0 END),
-            SUM(CASE WHEN sd = 1 THEN COALESCE(won, 0) ELSE 0 END),
-            SUM(COALESCE(cbf_ip, 0)),
-            SUM(COALESCE(cbf_ip_o, 0)),
-            SUM(COALESCE(cbf_oop, 0)),
-            SUM(COALESCE(cbf_oop_o, 0)),
-            SUM(COALESCE(cbt_ip, 0)),
-            SUM(COALESCE(cbt_ip_o, 0)),
-            SUM(COALESCE(cbt_oop, 0)),
-            SUM(COALESCE(cbt_oop_o, 0)),
-            SUM(CASE WHEN derived_version < {DERIVED_VERSION} THEN 1 ELSE 0 END)
-        FROM hands
-        {w_sql}
-        GROUP BY bb_v, sb_v, is_rush, is_pk, pos_v
-    """
-    old_factory = conn.row_factory
-    conn.row_factory = None
-    try:
-        return conn.execute(sql, params).fetchall()
-    finally:
-        conn.row_factory = old_factory
 
-def query_dashboard_tuples(conn, period="24h", room="", hero="", date_from="", date_to="", need_cards=False):
+# ---------------------------------------------------------------------------
+# Запросы для дашборда / сессий (без изменений)
+# ---------------------------------------------------------------------------
+
+def query_dashboard_tuples(conn, period="24h", room="", hero="", date_from="", date_to=""):
+    if period not in dict(PERIODS) and period != "custom":
+        period = "24h"
     cols = (
-        "sb, bb, pos, " + ("cards" if need_cards else "''") + ", net, "
-        "0, 0, 0, 0, 0, 0, 0, sd, 0, 0, "
-        "0, 0, 0, 0, 0, 0, 0, 0, "
-        "ev_net, 0, "
+        "sb, bb, pos, cards, net, vpip, pfr, tb, tbo, f3, f3o, flop, sd, won, rake, "
+        "cbf_ip, cbf_ip_o, cbf_oop, cbf_oop_o, cbt_ip, cbt_ip_o, cbt_oop, cbt_oop_o, "
+        "ev_net, derived_version, "
         "(CASE WHEN LOWER(COALESCE(tbl,'')) LIKE '%rush%' OR LOWER(COALESCE(tbl,'')) LIKE '%blitz%' OR UPPER(id) LIKE 'RC%' THEN 1 ELSE 0 END), "
         "(CASE WHEN UPPER(id) LIKE 'PK_%' THEN 1 ELSE 0 END)"
     )
-    where, params = _build_period_where(period, room, hero, date_from, date_to)
+    where, params = [], []
+    if room and room != "ALL":
+        where.append("room = ?")
+        params.append(room)
+    if hero and hero != "ALL":
+        where.append("hero = ?")
+        params.append(hero)
+    _ts_range_clause(where, params, period, date_from, date_to)
+
     sql = f"SELECT {cols} FROM hands" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY ts ASC"
     old_factory = conn.row_factory
     conn.row_factory = None
@@ -280,13 +385,25 @@ def query_dashboard_tuples(conn, period="24h", room="", hero="", date_from="", d
     finally:
         conn.row_factory = old_factory
 
+
 def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", date_to="", ts_from="", ts_to="", sort_by="ts"):
+    if period not in dict(PERIODS) and period != "custom":
+        period = "24h"
     order = "DESC" if desc else "ASC"
     cols = (
-        "id, room, hero, ts, tbl, sb, bb, pos, cards, opp_cards, net, pot, vpip, pfr, tb, tbo, f3, f3o, flop, sd, won, rake, "
-        "cbf_ip, cbf_ip_o, cbf_oop, cbf_oop_o, cbt_ip, cbt_ip_o, cbt_oop, cbt_oop_o, ev_net, derived_version, allin_marked"
+        "id, room, hero, ts, tbl, sb, bb, pos, cards, combo, opp_cards, opp_combos, stake_key, "
+        "net, pot, vpip, pfr, tb, tbo, f3, f3o, flop, sd, won, rake, "
+        "cbf_ip, cbf_ip_o, cbf_oop, cbf_oop_o, cbt_ip, cbt_ip_o, cbt_oop, cbt_oop_o, "
+        "ev_net, derived_version, allin_marked"
     )
-    where, params = _build_period_where(period, room, hero, date_from, date_to, ts_from, ts_to)
+    where, params = [], []
+    if room and room != "ALL":
+        where.append("room = ?")
+        params.append(room)
+    if hero and hero != "ALL":
+        where.append("hero = ?")
+        params.append(hero)
+    _ts_range_clause(where, params, period, date_from, date_to, ts_from, ts_to)
 
     pos_case = "CASE pos " + " ".join(
         f"WHEN '{p}' THEN {idx}" for idx, p in enumerate(ORDER)
@@ -309,16 +426,160 @@ def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", d
     sql += " ORDER BY " + ", ".join(ordering)
     return conn.execute(sql, params).fetchall()
 
+
 def get_hand_by_id(hid):
     with closing(connect_db()) as conn:
         return conn.execute("SELECT * FROM hands WHERE id=?", (hid,)).fetchone()
 
+
+# ---------------------------------------------------------------------------
+# Запросы для страницы раздач (новые)
+# ---------------------------------------------------------------------------
+
+_HANDS_COLS = (
+    "id, room, hero, ts, tbl, sb, bb, pos, cards, combo, opp_cards, opp_combos, stake_key, "
+    "net, pot, vpip, pfr, tb, tbo, f3, f3o, flop, sd, won, rake, "
+    "cbf_ip, cbf_ip_o, cbf_oop, cbf_oop_o, cbt_ip, cbt_ip_o, cbt_oop, cbt_oop_o, "
+    "ev_net, derived_version, allin_marked"
+)
+
+_POS_CASE = "CASE pos " + " ".join(f"WHEN '{p}' THEN {i}" for i, p in enumerate(ORDER)) + f" ELSE {len(ORDER)} END"
+
+_SORT_COLS = {
+    "pot": "COALESCE(pot, 0)",
+    "net": "COALESCE(net, 0)",
+    "ev": "ev_net",
+    "stake": "COALESCE(bb, 0)",
+    "pos": _POS_CASE,
+    "ts": "ts",
+}
+
+
+def query_hands_page(conn, room="", hero="", period="24h", date_from="", date_to="",
+                     ts_from="", ts_to="", stake="", positions=None, action="", result="",
+                     hero_range=None, opp_range=None,
+                     sort_by="ts", sort_dir="desc", limit=100, offset=0):
+    sort_dir_sql = "ASC" if sort_dir == "asc" else "DESC"
+    where, params = _build_where(
+        room, hero, period, date_from, date_to, ts_from, ts_to,
+        stake=stake, positions=positions, action=action, result=result,
+        hero_range=hero_range, opp_range=opp_range,
+    )
+    sql = f"SELECT {_HANDS_COLS} FROM hands" + (" WHERE " + " AND ".join(where) if where else "")
+    if sort_by == "ev":
+        sql += f" ORDER BY ev_net IS NULL, ev_net {sort_dir_sql}, ts DESC"
+    else:
+        col = _SORT_COLS.get(sort_by, "ts")
+        sql += f" ORDER BY {col} {sort_dir_sql}, ts DESC"
+    sql += " LIMIT ? OFFSET ?"
+    params.extend([limit, offset])
+    return conn.execute(sql, params).fetchall()
+
+
+def count_hands(conn, room="", hero="", period="24h", date_from="", date_to="",
+                ts_from="", ts_to="", stake="", positions=None, action="", result="",
+                hero_range=None, opp_range=None):
+    where, params = _build_where(
+        room, hero, period, date_from, date_to, ts_from, ts_to,
+        stake=stake, positions=positions, action=action, result=result,
+        hero_range=hero_range, opp_range=opp_range,
+    )
+    sql = "SELECT COUNT(*) FROM hands" + (" WHERE " + " AND ".join(where) if where else "")
+    return conn.execute(sql, params).fetchone()[0]
+
+
+def hands_totals(conn, room="", hero="", period="24h", date_from="", date_to="",
+                 ts_from="", ts_to="", stake="", positions=None, action="", result="",
+                 hero_range=None, opp_range=None):
+    where, params = _build_where(
+        room, hero, period, date_from, date_to, ts_from, ts_to,
+        stake=stake, positions=positions, action=action, result=result,
+        hero_range=hero_range, opp_range=opp_range,
+    )
+    sql = (
+        "SELECT COUNT(*) AS n, "
+        "COALESCE(SUM(net), 0) AS net, "
+        "COALESCE(SUM(COALESCE(ev_net, net)), 0) AS ev "
+        "FROM hands" + (" WHERE " + " AND ".join(where) if where else "")
+    )
+    r = conn.execute(sql, params).fetchone()
+    return {"n": r["n"], "net": r["net"], "ev": r["ev"]}
+
+
+def matrix_agg(conn, room="", hero="", period="24h", date_from="", date_to="",
+               ts_from="", ts_to="", stake="", positions=None, action="", result="",
+               hero_range=None, opp_range=None):
+    where, params = _build_where(
+        room, hero, period, date_from, date_to, ts_from, ts_to,
+        stake=stake, positions=positions, action=action, result=result,
+        hero_range=hero_range, opp_range=opp_range,
+    )
+    where = list(where)
+    where.append("combo IS NOT NULL AND combo != ''")
+    sql = (
+        "SELECT combo, COUNT(*) AS n, "
+        "COALESCE(SUM(net), 0) AS net, "
+        "COALESCE(SUM(COALESCE(ev_net, net)), 0) AS ev, "
+        "COALESCE(SUM(CASE WHEN bb > 0 THEN COALESCE(ev_net, net) / bb ELSE 0 END), 0) AS bb_sum "
+        "FROM hands WHERE " + " AND ".join(where) + " GROUP BY combo"
+    )
+    out = {}
+    for r in conn.execute(sql, params).fetchall():
+        out[r["combo"]] = {
+            "n": r["n"],
+            "net": r["net"],
+            "ev": r["ev"],
+            "bb": r["bb_sum"],
+        }
+    return out
+
+
+def available_stakes(conn, room="", hero="", period="24h", date_from="", date_to="",
+                     ts_from="", ts_to=""):
+    where, params = _build_where(room, hero, period, date_from, date_to, ts_from, ts_to)
+    where = list(where)
+    where.append("stake_key IS NOT NULL AND stake_key != ''")
+    sql = (
+        "SELECT stake_key, COUNT(*) AS n, MAX(bb) AS bb_max, MAX(sb) AS sb_max "
+        "FROM hands WHERE " + " AND ".join(where) +
+        " GROUP BY stake_key ORDER BY bb_max DESC, sb_max DESC"
+    )
+    return [(r["stake_key"], r["n"]) for r in conn.execute(sql, params).fetchall()]
+
+
+def prev_next_hand_ids(conn, current_id, room="", hero="", period="24h",
+                       date_from="", date_to="", ts_from="", ts_to="",
+                       sort_by="ts", sort_dir="desc"):
+    row = conn.execute("SELECT id, ts FROM hands WHERE id=?", (current_id,)).fetchone()
+    if not row:
+        return None, None
+    cur_ts = row["ts"]
+    where, params = _build_where(room, hero, period, date_from, date_to, ts_from, ts_to)
+    base_where = (" AND ".join(where) if where else "1=1")
+    if sort_dir == "asc":
+        prev_q = f"SELECT id FROM hands WHERE {base_where} AND ts < ? ORDER BY ts DESC LIMIT 1"
+        next_q = f"SELECT id FROM hands WHERE {base_where} AND ts > ? ORDER BY ts ASC LIMIT 1"
+    else:
+        prev_q = f"SELECT id FROM hands WHERE {base_where} AND ts > ? ORDER BY ts ASC LIMIT 1"
+        next_q = f"SELECT id FROM hands WHERE {base_where} AND ts < ? ORDER BY ts DESC LIMIT 1"
+    prev_row = conn.execute(prev_q, params + [cur_ts]).fetchone()
+    next_row = conn.execute(next_q, params + [cur_ts]).fetchone()
+    return (prev_row["id"] if prev_row else None, next_row["id"] if next_row else None)
+
+
+# ---------------------------------------------------------------------------
+# Пересчёт производных
+# ---------------------------------------------------------------------------
+
 def recalculate_derived(progress=None):
     columns = ("vpip", "pfr", "tb", "tbo", "f3", "f3o", "flop", "sd", "won", "net", "rake",
                "cbf_ip", "cbf_ip_o", "cbf_oop", "cbf_oop_o",
-               "cbt_ip", "cbt_ip_o", "cbt_oop", "cbt_oop_o", "ev_net")
+               "cbt_ip", "cbt_ip_o", "cbt_oop", "cbt_oop_o", "ev_net",
+               "combo", "opp_combos", "stake_key", "allin_marked")
     with closing(connect_db()) as c:
-        candidates = c.execute("SELECT id, raw FROM hands WHERE derived_version < ?", (DERIVED_VERSION,)).fetchall()
+        candidates = c.execute(
+            "SELECT id, raw FROM hands WHERE derived_version < ?", (DERIVED_VERSION,)
+        ).fetchall()
         updates = []
         unavailable = 0
         for index, row in enumerate(candidates, 1):
@@ -327,19 +588,27 @@ def recalculate_derived(progress=None):
             except ValueError:
                 parsed = None
             if parsed:
-                updates.append(tuple(parsed[key] for key in columns) + (bool(ALLIN_RE.search(row["raw"])), DERIVED_VERSION, row["id"]))
+                updates.append(
+                    tuple(parsed.get(key) for key in columns) + (DERIVED_VERSION, row["id"])
+                )
             else:
                 unavailable += 1
             if progress and index % 100 == 0:
                 progress(f"Пересчёт раздач: {index:,}/{len(candidates):,}")
         assignments = ", ".join(f"{key}=?" for key in columns)
-        c.executemany(f"UPDATE hands SET {assignments}, allin_marked=?, derived_version=? WHERE id=?", updates)
+        c.executemany(
+            f"UPDATE hands SET {assignments}, derived_version=? WHERE id=?",
+            updates,
+        )
         c.commit()
-        clear_dashboard_cache()
         return len(updates), unavailable
 
+
+# ---------------------------------------------------------------------------
+# Импорт
+# ---------------------------------------------------------------------------
+
 def _iter_hand_texts(path):
-    """Возвращает (source_name, text) для всех .txt файлов и вложенных .zip архивов."""
     if os.path.isfile(path):
         targets = [path]
     else:
@@ -369,15 +638,20 @@ def _iter_hand_texts(path):
             except (OSError, UnicodeError):
                 yield target, None
 
+
 def import_path(path, progress=None):
     path = os.path.abspath(os.path.expanduser(path.strip().strip('"')))
     sources = list(_iter_hand_texts(path))
     with closing(connect_db()) as c:
+        c.execute("PRAGMA synchronous=OFF")
+        c.execute("PRAGMA cache_size=-200000")
+        c.execute("PRAGMA temp_store=MEMORY")
+
         existing_ids = {r[0] for r in c.execute("SELECT id FROM hands").fetchall()}
         seen = new = duplicates = rejected = unreadable = 0
         batch = []
-        cols = HAND_KEYS + ["opp_cards", "rake_v2", "derived_version", "allin_marked"]
-        sql = "INSERT OR IGNORE INTO hands (" + ",".join(cols) + ") VALUES (%s)" % ",".join("?" * len(cols))
+        cols = HAND_KEYS
+        sql = "INSERT OR IGNORE INTO hands (" + ",".join(cols) + ") VALUES (" + ",".join("?" * len(cols)) + ")"
 
         for index, (_, txt) in enumerate(sources, 1):
             if progress:
@@ -402,12 +676,12 @@ def import_path(path, progress=None):
                     rejected += 1
                     continue
                 existing_ids.add(h["id"])
-                batch.append([h[k] for k in HAND_KEYS] + [h.get("opp_cards", ""), 1, DERIVED_VERSION, bool(ALLIN_RE.search(h["raw"]))])
-                if len(batch) >= 500:
+                batch.append([h.get(k) for k in HAND_KEYS])
+                if len(batch) >= 2000:
                     new += c.executemany(sql, batch).rowcount
                     batch.clear()
         if batch:
             new += c.executemany(sql, batch).rowcount
+        c.execute("PRAGMA synchronous=NORMAL")
         c.commit()
-        clear_dashboard_cache()
         return len(sources), seen, new, duplicates, rejected, unreadable

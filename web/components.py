@@ -5,8 +5,10 @@ from config import HAND_RANKS
 from core.poker_math import normalize_combo
 from web.layout import build_url, cls
 
+
 def stat_row(label_html, s, row_cls=""):
     tr_attr = (" class='%s'" % row_cls) if row_cls else ""
+
     def frequency(key):
         _, opportunities = s["frequency_counts"][key]
         return "%.1f%%" % s[key] if opportunities else "—"
@@ -26,27 +28,51 @@ def stat_row(label_html, s, row_cls=""):
     ]
     return "<tr%s>" % tr_attr + "".join("<td>%s</td>" % x for x in cells) + "</tr>"
 
-def hand_matrix_html(rows, mode="profit", room="", hero="", period="24h", stake="", date_from="", date_to=""):
-    if mode not in ("profit", "ev"):
-        return ""
+
+def _combo_of(r):
+    """Возвращает combo из строки (Row/dict/tuple) — с денормализованной колонкой combo, если есть."""
+    if isinstance(r, tuple):
+        # query_dashboard_tuples: combo нет, cards на позиции 3
+        return normalize_combo(r[3])
+    try:
+        c = r["combo"]
+        if c:
+            return c
+    except (KeyError, IndexError):
+        pass
+    return normalize_combo(r["cards"])
+
+
+def matrix_agg_from_rows(rows):
+    """Агрегирует список строк в dict combo -> {n, net, ev, bb}. Для дашборда и для страницы раздач."""
     agg = defaultdict(lambda: {"n": 0, "net": 0.0, "ev": 0.0, "bb": 0.0})
     is_tuple = bool(rows) and isinstance(rows[0], tuple)
     for r in rows:
-        cards = r[3] if is_tuple else r["cards"]
-        combo = normalize_combo(cards)
+        combo = _combo_of(r)
         if not combo:
             continue
-        net = (r[4] if is_tuple else r["net"]) or 0.0
-        ev_raw = r[23] if is_tuple else r["ev_net"]
-        bb = r[1] if is_tuple else r["bb"]
+        if is_tuple:
+            net = r[4] or 0.0
+            ev_raw = r[23]
+            bb = r[1] or 0.0
+        else:
+            net = r["net"] or 0.0
+            ev_raw = r["ev_net"]
+            bb = r["bb"] or 0.0
         d = agg[combo]
         d["n"] += 1
         d["net"] += net
         ev_v = ev_raw if ev_raw is not None else net
         d["ev"] += ev_v
         if bb:
-            d["bb"] += (ev_v if mode == "ev" else net) / bb
+            d["bb"] += ev_v / bb
+    return agg
 
+
+def _matrix_html_from_agg(agg, mode="profit", room="", hero="", period="24h",
+                          stake="", date_from="", date_to=""):
+    if mode not in ("profit", "ev"):
+        return ""
     vals = [abs(d["ev"] if mode == "ev" else d["net"]) for d in agg.values() if d["n"] > 0]
     max_abs = max(vals) if vals else 1.0
     if max_abs <= 0:
@@ -62,7 +88,7 @@ def hand_matrix_html(rows, mode="profit", room="", hero="", period="24h", stake=
             else:
                 combo, c1, c2, st, is_pair = r2 + r1 + "o", r2, r1, "o", False
 
-            d = agg[combo]
+            d = agg.get(combo, {"n": 0, "net": 0.0, "ev": 0.0, "bb": 0.0})
             cnt = d["n"]
             val = (d["ev"] if mode == "ev" else d["net"]) if cnt else 0.0
             bb100 = (d["bb"] / cnt * 100) if cnt else 0.0
@@ -84,7 +110,7 @@ def hand_matrix_html(rows, mode="profit", room="", hero="", period="24h", stake=
             )
             href = build_url(
                 "/hands", room=room, hero=hero, period=period, stake=stake,
-                c1=c1, c2=c2, suit=st, date_from=date_from, date_to=date_to
+                c1=c1, c2=c2, suit=st, date_from=date_from, date_to=date_to,
             )
             pair_cls = " pair" if is_pair else ""
             cells.append(
@@ -97,6 +123,20 @@ def hand_matrix_html(rows, mode="profit", room="", hero="", period="24h", stake=
             )
     title = "Матрица стартовых рук — %s" % ("All-in EV ($)" if mode == "ev" else "Фактический профит ($)")
     return "<h2>%s</h2><div class='matrix-grid'>%s</div>" % (title, "".join(cells))
+
+
+def hand_matrix_html(rows, mode="profit", room="", hero="", period="24h", stake="", date_from="", date_to=""):
+    """Совместимость: принимает список строк, агрегирует и рендерит."""
+    agg = matrix_agg_from_rows(rows)
+    return _matrix_html_from_agg(agg, mode=mode, room=room, hero=hero, period=period,
+                                 stake=stake, date_from=date_from, date_to=date_to)
+
+
+def hand_matrix_from_agg(agg, mode="profit", room="", hero="", period="24h", stake="", date_from="", date_to=""):
+    """Новый путь: agg — dict combo -> {n, net, ev, bb} из SQL (matrix_agg)."""
+    return _matrix_html_from_agg(agg, mode=mode, room=room, hero=hero, period=period,
+                                 stake=stake, date_from=date_from, date_to=date_to)
+
 
 def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix="", date_from="", date_to=""):
     unit = "usd" if unit in ("$", "usd") else "bb"
