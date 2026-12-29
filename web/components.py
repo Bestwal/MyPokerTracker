@@ -25,6 +25,10 @@ def stat_row(label_html, s, row_cls=""):
         *(frequency(key) for key in (
             "vpip", "pfr", "tb", "f3", "cbf_ip", "cbf_oop", "cbt_ip", "cbt_oop", "wtsd", "wwsf", "wsd"
         )),
+        "<span class='pos'>%.2f</span>" % s.get("jp_fee", 0.0),
+        "<span class='pos'>%.2f</span>" % s.get("jp_bb100", 0.0),
+        "<span class='pos'>%.2f</span>" % s.get("cd_fee", 0.0),
+        "<span class='pos'>%.2f</span>" % s.get("cd_bb100", 0.0),
     ]
     return "<tr%s>" % tr_attr + "".join("<td>%s</td>" % x for x in cells) + "</tr>"
 
@@ -32,7 +36,6 @@ def stat_row(label_html, s, row_cls=""):
 def _combo_of(r):
     """Возвращает combo из строки (Row/dict/tuple) — с денормализованной колонкой combo, если есть."""
     if isinstance(r, tuple):
-        # query_dashboard_tuples: combo нет, cards на позиции 3
         return normalize_combo(r[3])
     try:
         c = r["combo"]

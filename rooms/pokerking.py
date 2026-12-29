@@ -12,6 +12,7 @@ PK_DEALT_RE = re.compile(r"^Dealt to (.+?) \[([2-9TJQKA][shdc]\s+[2-9TJQKA][shdc
 PK_SUMMARY_RE = re.compile(r"Total pot \$([\d.,]+)\s*\|\s*Rake \$([\d.,]+)(.*)", re.I)
 PK_SUMMARY_POT_ONLY_RE = re.compile(r"Total pot \$([\d.,]+)", re.I)
 PK_EXTRA_FEE_RE = re.compile(r"(?:JP\s*Fee|Jackpot|Bingo|Fortune|Tax)\s*\$([\d.,]+)", re.I)
+PK_JP_ONLY_RE = re.compile(r"(?:JP\s*Fee|Jackpot|Bingo|Fortune)\s*\$([\d.,]+)", re.I)
 PK_SHOW_RE = re.compile(r"^(.+?)\s+(?:shows|mucks)\s*\[([2-9TJQKA][shdc]\s+[2-9TJQKA][shdc])\]", re.M)
 PK_SUM_SHOW_RE = re.compile(
     r"^Seat\s+\d+:\s*(.+?)\s+(?:\([^)]*\)\s*)?(?:showed|mucked)\s*\[([2-9TJQKA][shdc]\s+[2-9TJQKA][shdc])\]",
@@ -24,6 +25,7 @@ ACT_SUFFIX_RE = re.compile(
     re.I,
 )
 
+
 def _opp_combos(opp_cards_str):
     out = []
     for part in (opp_cards_str or "").split("|"):
@@ -32,9 +34,11 @@ def _opp_combos(opp_cards_str):
             out.append(c)
     return ",".join(out)
 
+
 def extract_pk_hand_id(chunk):
     m = PK_HEAD_RE.match((chunk or "").lstrip())
     return ("PK_" + m.group(1)) if m else None
+
 
 def extract_pk_opp_cards(raw_text, hero_name):
     seen = {}
@@ -47,6 +51,7 @@ def extract_pk_opp_cards(raw_text, hero_name):
         if w != hero_name and w not in seen:
             seen[w] = cards.strip()
     return " | ".join(seen.values())
+
 
 def parse_pokerking_hand(t, calculate_ev=True):
     lines = [ln.strip() for ln in (t or "").strip().splitlines() if ln.strip()]
@@ -233,13 +238,17 @@ def parse_pokerking_hand(t, calculate_ev=True):
     if tp:
         net_pot = money(tp.group(1))
         total_rake = money(tp.group(2)) + sum(money(v) for v in PK_EXTRA_FEE_RE.findall(tp.group(3)))
+        total_jp = sum(money(v) for v in PK_JP_ONLY_RE.findall(tp.group(3)))
         gross_pot = net_pot + total_rake
     else:
         tp_only = PK_SUMMARY_POT_ONLY_RE.search(raw)
         gross_pot = money(tp_only.group(1)) if tp_only else 0.0
         total_rake = 0.0
+        total_jp = 0.0
 
-    rake = total_rake * max(0.0, inv - unc) / gross_pot if gross_pot else 0.0
+    share = max(0.0, inv - unc) / gross_pot if gross_pot else 0.0
+    rake = total_rake * share
+    jp_fee = total_jp * share
     net = round(coll - inv + unc, 2)
     ev_net = calculate_allin_ev(raw, cards, inv, unc, hero_name=hero_name) if calculate_ev else None
 
@@ -274,6 +283,8 @@ def parse_pokerking_hand(t, calculate_ev=True):
         sd=int(not folded and shows > 0),
         won=int(coll > 0),
         rake=round(rake, 3),
+        jp_fee=round(jp_fee, 4),
+        cd_fee=0.0,
         ev_net=ev_net,
         allin_marked=1 if ALLIN_RE.search(raw) else 0,
         raw=raw,

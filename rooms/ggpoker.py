@@ -1,6 +1,6 @@
 import re
 from core.allin_ev import ALLIN_RE, calculate_allin_ev
-from core.poker_math import money, normalize_combo, positions, stake_label
+from core.poker_math import is_rush_hand, money, normalize_combo, positions, stake_label
 
 H_RE = re.compile(r"Poker(?:Stars)? Hand #(\w+): Hold'em No Limit \(\$([\d.,]+)/\$([\d.,]+)\) - (\S+ \S+)")
 TBL_RE = re.compile(r"Table '([^']+)' \d+-max Seat #(\d+) is the button")
@@ -13,6 +13,7 @@ ACT_RE = re.compile(
 CARDS_RE = re.compile(r"Dealt to Hero \[([^\]]+)\]")
 RAKE_RE = re.compile(r"Total pot \$([\d.,]+) \| Rake \$([\d.,]+)(.*)")
 EXTRA_FEE_RE = re.compile(r"(?:Jackpot|Bingo|Fortune|Tax) \$([\d.,]+)")
+PROMO_FEE_RE = re.compile(r"(?:Jackpot|Bingo|Fortune) \$([\d.,]+)")
 SHOW_RE = re.compile(r"^([^:\n]+): (?:shows|mucks) \[([2-9TJQKA][shdc] [2-9TJQKA][shdc])\]", re.M)
 SUMMARY_SHOW_RE = re.compile(
     r"^Seat \d+: (.*?) (?:\([^)]*\) )?(?:showed|mucked) \[([2-9TJQKA][shdc] [2-9TJQKA][shdc])\]",
@@ -52,6 +53,13 @@ def extract_total_rake(raw_text):
     total_pot = money(tp.group(1))
     total_rake = money(tp.group(2)) + sum(money(v) for v in EXTRA_FEE_RE.findall(tp.group(3)))
     return total_pot, total_rake
+
+
+def extract_promo_fee(raw_text):
+    tp = RAKE_RE.search(raw_text or "")
+    if not tp:
+        return 0.0
+    return sum(money(v) for v in PROMO_FEE_RE.findall(tp.group(3)))
 
 
 def parse_ggpoker_hand(t, calculate_ev=True):
@@ -203,12 +211,24 @@ def parse_ggpoker_hand(t, calculate_ev=True):
 
     cards = cm.group(1)
     raw = t.strip()
+    tbl_name = tm.group(1)
     total_pot, total_rake = extract_total_rake(raw)
-    rake = total_rake * max(0.0, inv - unc) / total_pot if total_pot else 0.0
+    total_promo = extract_promo_fee(raw)
+    share = max(0.0, inv - unc) / total_pot if total_pot else 0.0
+    rake = total_rake * share
+    promo_hero = total_promo * share
+
+    # На Rush & Cash общий промо-сбор = 1.5 bb (1 bb Джекпот + 0.5 bb Кэш-дроп -> 2/3 и 1/3)
+    if is_rush_hand(tbl_name, m.group(1)):
+        jp_fee = promo_hero * (2.0 / 3.0)
+        cd_fee = promo_hero * (1.0 / 3.0)
+    else:
+        jp_fee = promo_hero
+        cd_fee = 0.0
+
     net = round(coll - inv + unc, 2)
     ev_net = calculate_allin_ev(raw, cards, inv, unc) if calculate_ev else None
 
-    tbl_name = tm.group(1)
     combo = normalize_combo(cards) or ""
     opp_cards = extract_opp_cards(raw)
     opp_combos = _opp_combos(opp_cards)
@@ -241,6 +261,8 @@ def parse_ggpoker_hand(t, calculate_ev=True):
         sd=int(not folded and shows > 0),
         won=int(coll > 0),
         rake=round(rake, 3),
+        jp_fee=round(jp_fee, 4),
+        cd_fee=round(cd_fee, 4),
         ev_net=ev_net,
         allin_marked=allin_flag,
         raw=raw,

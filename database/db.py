@@ -7,12 +7,18 @@ import sqlite3
 import zipfile
 from config import DB_PATH, HAND_KEYS, ORDER, PERIODS
 from core.allin_ev import ALLIN_RE
-from core.poker_math import money, normalize_combo, stake_label
-from rooms.ggpoker import extract_hand_id, extract_opp_cards, extract_total_rake, parse_ggpoker_hand
-from rooms.pokerking import extract_pk_hand_id, parse_pokerking_hand
+from core.poker_math import is_rush_hand, money, normalize_combo, stake_label
+from rooms.ggpoker import (
+    extract_hand_id,
+    extract_opp_cards,
+    extract_promo_fee,
+    extract_total_rake,
+    parse_ggpoker_hand,
+)
+from rooms.pokerking import PK_JP_ONLY_RE, PK_SUMMARY_RE, extract_pk_hand_id, parse_pokerking_hand
 
-SCHEMA_VERSION = 2
-DERIVED_VERSION = 2
+SCHEMA_VERSION = 3
+DERIVED_VERSION = 3
 
 POT_RE = re.compile(r"Total pot \$([\d.,]+)")
 HERO_RET_RE = re.compile(r"Uncalled bet \(\$([\d.,]+)\) returned to Hero")
@@ -23,10 +29,6 @@ HERO_ACT_RE = re.compile(
 )
 SPLIT_HANDS_RE = re.compile(r"(?m)^(?=(?:Poker|PokerStars) Hand #|Hand #\d+\s*-)")
 
-
-# ---------------------------------------------------------------------------
-# Парсинг / утилиты
-# ---------------------------------------------------------------------------
 
 def _parse_any_hand(chunk, calculate_ev=True):
     s = (chunk or "").lstrip()
@@ -81,6 +83,32 @@ def _calc_hero_rake_from_raw(raw):
     return round(total_rake * max(0.0, inv - unc) / total_pot, 3)
 
 
+def _calc_jp_cd_from_row(hid, tbl, rake_val, raw):
+    if not rake_val or not raw:
+        return 0.0, 0.0
+    if str(hid).startswith("PK_"):
+        tp = PK_SUMMARY_RE.search(raw)
+        if not tp:
+            return 0.0, 0.0
+        total_jp = sum(money(v) for v in PK_JP_ONLY_RE.findall(tp.group(3)))
+        if total_jp <= 0:
+            return 0.0, 0.0
+        tot_rk = money(tp.group(2)) + total_jp
+        if tot_rk <= 0:
+            return 0.0, 0.0
+        jp_hero = round(rake_val * (total_jp / tot_rk), 4)
+        return jp_hero, 0.0
+    else:
+        _, tot_rk = extract_total_rake(raw)
+        tot_promo = extract_promo_fee(raw)
+        if tot_rk <= 0 or tot_promo <= 0:
+            return 0.0, 0.0
+        promo_hero = rake_val * (tot_promo / tot_rk)
+        if is_rush_hand(tbl, hid):
+            return round(promo_hero * (2.0 / 3.0), 4), round(promo_hero * (1.0 / 3.0), 4)
+        return round(promo_hero, 4), 0.0
+
+
 def _opp_combos_from_str(opp_cards_str):
     out = []
     for part in (opp_cards_str or "").split("|"):
@@ -90,18 +118,17 @@ def _opp_combos_from_str(opp_cards_str):
     return ",".join(out)
 
 
-# ---------------------------------------------------------------------------
-# Схема / миграция
-# ---------------------------------------------------------------------------
-
 def _create_base_table(c):
     c.execute(
         "CREATE TABLE IF NOT EXISTS hands(id TEXT PRIMARY KEY, room TEXT DEFAULT 'GGPoker', hero TEXT DEFAULT 'Hero',"
         " ts TEXT, tbl TEXT, sb REAL, bb REAL, pos TEXT,"
-        " cards TEXT, opp_cards TEXT, net REAL, pot REAL, vpip INT, pfr INT, tb INT, tbo INT, f3 INT, f3o INT, flop INT, sd INT,"
-        " won INT, rake REAL, cbf_ip INT DEFAULT 0, cbf_ip_o INT DEFAULT 0, cbf_oop INT DEFAULT 0,"
+        " cards TEXT, combo TEXT, opp_cards TEXT, opp_combos TEXT, stake_key TEXT, net REAL, pot REAL,"
+        " vpip INT, pfr INT, tb INT, tbo INT, f3 INT, f3o INT, flop INT, sd INT,"
+        " won INT, rake REAL, jp_fee REAL DEFAULT 0, cd_fee REAL DEFAULT 0,"
+        " cbf_ip INT DEFAULT 0, cbf_ip_o INT DEFAULT 0, cbf_oop INT DEFAULT 0,"
         " cbf_oop_o INT DEFAULT 0, cbt_ip INT DEFAULT 0, cbt_ip_o INT DEFAULT 0, cbt_oop INT DEFAULT 0,"
-        " cbt_oop_o INT DEFAULT 0, ev_net REAL, raw TEXT)"
+        " cbt_oop_o INT DEFAULT 0, ev_net REAL, rake_v2 INT DEFAULT 1, derived_version INT DEFAULT 3,"
+        " allin_marked INT DEFAULT 0, raw TEXT)"
     )
 
 
@@ -122,6 +149,8 @@ def _ensure_schema(c):
             "opp_combos": "TEXT",
             "stake_key": "TEXT",
             "combo": "TEXT",
+            "jp_fee": "REAL DEFAULT 0",
+            "cd_fee": "REAL DEFAULT 0",
             "rake_v2": "INT DEFAULT 0",
             "derived_version": "INT NOT NULL DEFAULT 0",
             "allin_marked": "INT NOT NULL DEFAULT 0",
@@ -151,8 +180,10 @@ def _ensure_schema(c):
                     rows = c.execute(select_sql + " ORDER BY rowid LIMIT 5000", select_params).fetchall()
                 else:
                     clause = (" AND " if has_where else " WHERE ") + "rowid > ?"
-                    rows = c.execute(select_sql + clause + " ORDER BY rowid LIMIT 5000",
-                                     list(select_params) + [last]).fetchall()
+                    rows = c.execute(
+                        select_sql + clause + " ORDER BY rowid LIMIT 5000",
+                        list(select_params) + [last],
+                    ).fetchall()
                 if not rows:
                     break
                 upd = [process_fn(r) for r in rows]
@@ -160,56 +191,64 @@ def _ensure_schema(c):
                 last = rows[-1]["rowid"]
                 print(f"[schema]   ...обработано {last}", flush=True)
 
-        print("[schema] pot...", flush=True)
+        if ver < 2:
+            print("[schema] pot...", flush=True)
+            _batch_by_rowid(
+                "SELECT rowid, id, raw FROM hands WHERE pot IS NULL",
+                [],
+                lambda r: (round(money(m.group(1)), 2) if (m := POT_RE.search(r["raw"] or "")) else 0.0, r["id"]),
+                "UPDATE hands SET pot=? WHERE id=?",
+            )
+
+            print("[schema] rake...", flush=True)
+            _batch_by_rowid(
+                "SELECT rowid, id, raw FROM hands WHERE rake_v2 IS NULL OR rake_v2 = 0",
+                [],
+                lambda r: (_calc_hero_rake_from_raw(r["raw"] or ""), r["id"]),
+                "UPDATE hands SET rake=?, rake_v2=1 WHERE id=?",
+            )
+
+            print("[schema] opp_cards...", flush=True)
+            _batch_by_rowid(
+                "SELECT rowid, id, raw FROM hands WHERE opp_cards IS NULL",
+                [],
+                lambda r: (extract_opp_cards(r["raw"] or ""), r["id"]),
+                "UPDATE hands SET opp_cards=? WHERE id=?",
+            )
+
+            print("[schema] combo...", flush=True)
+            _batch_by_rowid(
+                "SELECT rowid, id, cards FROM hands WHERE combo IS NULL OR combo=''",
+                [],
+                lambda r: (normalize_combo(r["cards"] or "") or "", r["id"]),
+                "UPDATE hands SET combo=? WHERE id=?",
+            )
+
+            print("[schema] opp_combos...", flush=True)
+            _batch_by_rowid(
+                "SELECT rowid, id, opp_cards FROM hands WHERE opp_combos IS NULL",
+                [],
+                lambda r: (_opp_combos_from_str(r["opp_cards"] or ""), r["id"]),
+                "UPDATE hands SET opp_combos=? WHERE id=?",
+            )
+
+            print("[schema] stake_key...", flush=True)
+            _batch_by_rowid(
+                "SELECT rowid, id, sb, bb, tbl FROM hands WHERE stake_key IS NULL OR stake_key=''",
+                [],
+                lambda r: (stake_label(r["sb"] or 0.0, r["bb"] or 0.0, r["tbl"] or "", r["id"]), r["id"]),
+                "UPDATE hands SET stake_key=? WHERE id=?",
+            )
+
+        print("[schema] jp_fee / cd_fee...", flush=True)
         _batch_by_rowid(
-            "SELECT rowid, id, raw FROM hands WHERE pot IS NULL",
+            "SELECT rowid, id, tbl, rake, raw FROM hands WHERE rake > 0",
             [],
-            lambda r: (round(money(m.group(1)), 2) if (m := POT_RE.search(r["raw"] or "")) else 0.0, r["id"]),
-            "UPDATE hands SET pot=? WHERE id=?",
+            lambda r: (*_calc_jp_cd_from_row(r["id"], r["tbl"], r["rake"], r["raw"]), r["id"]),
+            "UPDATE hands SET jp_fee=?, cd_fee=? WHERE id=?",
         )
 
-        print("[schema] rake...", flush=True)
-        _batch_by_rowid(
-            "SELECT rowid, id, raw FROM hands WHERE rake_v2 IS NULL OR rake_v2 = 0",
-            [],
-            lambda r: (_calc_hero_rake_from_raw(r["raw"] or ""), r["id"]),
-            "UPDATE hands SET rake=?, rake_v2=1 WHERE id=?",
-        )
-
-        print("[schema] opp_cards...", flush=True)
-        _batch_by_rowid(
-            "SELECT rowid, id, raw FROM hands WHERE opp_cards IS NULL",
-            [],
-            lambda r: (extract_opp_cards(r["raw"] or ""), r["id"]),
-            "UPDATE hands SET opp_cards=? WHERE id=?",
-        )
-
-        print("[schema] combo...", flush=True)
-        _batch_by_rowid(
-            "SELECT rowid, id, cards FROM hands",
-            [],
-            lambda r: (normalize_combo(r["cards"] or "") or "", r["id"]),
-            "UPDATE hands SET combo=? WHERE id=?",
-        )
-
-        print("[schema] opp_combos...", flush=True)
-        _batch_by_rowid(
-            "SELECT rowid, id, opp_cards FROM hands",
-            [],
-            lambda r: (_opp_combos_from_str(r["opp_cards"] or ""), r["id"]),
-            "UPDATE hands SET opp_combos=? WHERE id=?",
-        )
-
-        print("[schema] stake_key...", flush=True)
-        _batch_by_rowid(
-            "SELECT rowid, id, sb, bb, tbl FROM hands",
-            [],
-            lambda r: (stake_label(r["sb"] or 0.0, r["bb"] or 0.0, r["tbl"] or "", r["id"]), r["id"]),
-            "UPDATE hands SET stake_key=? WHERE id=?",
-        )
-
-        print("[schema] allin_marked (bulk)...", flush=True)
-        c.execute("UPDATE hands SET allin_marked=1 WHERE allin_marked=0")
+        c.execute("UPDATE hands SET derived_version=? WHERE derived_version < ?", (DERIVED_VERSION, DERIVED_VERSION))
 
         print("[schema] индексы...", flush=True)
         c.execute("CREATE INDEX IF NOT EXISTS idx_hands_ts ON hands(ts)")
@@ -241,10 +280,6 @@ def connect_db():
     return c
 
 
-# ---------------------------------------------------------------------------
-# Профили
-# ---------------------------------------------------------------------------
-
 def get_profiles(conn):
     rooms = [
         r[0]
@@ -260,10 +295,6 @@ def get_profiles(conn):
         heroes = ["Hero"]
     return rooms, heroes
 
-
-# ---------------------------------------------------------------------------
-# Общие фильтры (SQL)
-# ---------------------------------------------------------------------------
 
 def _ts_range_clause(where, params, period, date_from, date_to, ts_from="", ts_to=""):
     if ts_from or ts_to:
@@ -354,10 +385,6 @@ def _build_where(room, hero, period, date_from, date_to, ts_from="", ts_to="",
     return where, params
 
 
-# ---------------------------------------------------------------------------
-# Запросы для дашборда / сессий (без изменений)
-# ---------------------------------------------------------------------------
-
 def query_dashboard_tuples(conn, period="24h", room="", hero="", date_from="", date_to=""):
     if period not in dict(PERIODS) and period != "custom":
         period = "24h"
@@ -366,7 +393,8 @@ def query_dashboard_tuples(conn, period="24h", room="", hero="", date_from="", d
         "cbf_ip, cbf_ip_o, cbf_oop, cbf_oop_o, cbt_ip, cbt_ip_o, cbt_oop, cbt_oop_o, "
         "ev_net, derived_version, "
         "(CASE WHEN LOWER(COALESCE(tbl,'')) LIKE '%rush%' OR LOWER(COALESCE(tbl,'')) LIKE '%blitz%' OR UPPER(id) LIKE 'RC%' THEN 1 ELSE 0 END), "
-        "(CASE WHEN UPPER(id) LIKE 'PK_%' THEN 1 ELSE 0 END)"
+        "(CASE WHEN UPPER(id) LIKE 'PK_%' THEN 1 ELSE 0 END), "
+        "COALESCE(jp_fee, 0.0), COALESCE(cd_fee, 0.0)"
     )
     where, params = [], []
     if room and room != "ALL":
@@ -392,7 +420,7 @@ def query_rows(conn, period="24h", room="", hero="", desc=False, date_from="", d
     order = "DESC" if desc else "ASC"
     cols = (
         "id, room, hero, ts, tbl, sb, bb, pos, cards, combo, opp_cards, opp_combos, stake_key, "
-        "net, pot, vpip, pfr, tb, tbo, f3, f3o, flop, sd, won, rake, "
+        "net, pot, vpip, pfr, tb, tbo, f3, f3o, flop, sd, won, rake, jp_fee, cd_fee, "
         "cbf_ip, cbf_ip_o, cbf_oop, cbf_oop_o, cbt_ip, cbt_ip_o, cbt_oop, cbt_oop_o, "
         "ev_net, derived_version, allin_marked"
     )
@@ -431,10 +459,6 @@ def get_hand_by_id(hid):
     with closing(connect_db()) as conn:
         return conn.execute("SELECT * FROM hands WHERE id=?", (hid,)).fetchone()
 
-
-# ---------------------------------------------------------------------------
-# Запросы для страницы раздач (новые)
-# ---------------------------------------------------------------------------
 
 _HANDS_COLS = (
     "id, room, hero, ts, tbl, sb, bb, pos, cards, combo, opp_cards, opp_combos, stake_key, "
@@ -567,12 +591,8 @@ def prev_next_hand_ids(conn, current_id, room="", hero="", period="24h",
     return (prev_row["id"] if prev_row else None, next_row["id"] if next_row else None)
 
 
-# ---------------------------------------------------------------------------
-# Пересчёт производных
-# ---------------------------------------------------------------------------
-
 def recalculate_derived(progress=None):
-    columns = ("vpip", "pfr", "tb", "tbo", "f3", "f3o", "flop", "sd", "won", "net", "rake",
+    columns = ("vpip", "pfr", "tb", "tbo", "f3", "f3o", "flop", "sd", "won", "net", "rake", "jp_fee", "cd_fee",
                "cbf_ip", "cbf_ip_o", "cbf_oop", "cbf_oop_o",
                "cbt_ip", "cbt_ip_o", "cbt_oop", "cbt_oop_o", "ev_net",
                "combo", "opp_combos", "stake_key", "allin_marked")
@@ -603,10 +623,6 @@ def recalculate_derived(progress=None):
         c.commit()
         return len(updates), unavailable
 
-
-# ---------------------------------------------------------------------------
-# Импорт
-# ---------------------------------------------------------------------------
 
 def _iter_hand_texts(path):
     if os.path.isfile(path):

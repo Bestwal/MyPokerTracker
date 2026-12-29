@@ -10,6 +10,7 @@ from web.layout import build_url, cls, render_page, top_controls
 
 STAKE_SEP = "||"
 
+
 def dashboard_view(
     msg, unit="$", period="24h", room="", hero="", stake="", matrix="",
     date_from="", date_to="", sort_by="stake", sort_dir="desc"
@@ -17,7 +18,8 @@ def dashboard_view(
     valid_sorts = {
         "stake", "n", "net", "bb100", "profit_ev", "ev_bb100",
         "rake", "rake_bb100", "vpip", "pfr", "tb", "f3",
-        "cbf_ip", "cbf_oop", "cbt_ip", "cbt_oop", "wtsd", "wwsf", "wsd"
+        "cbf_ip", "cbf_oop", "cbt_ip", "cbt_oop", "wtsd", "wwsf", "wsd",
+        "jp_fee", "jp_bb100", "cd_fee", "cd_bb100",
     }
     if sort_by not in valid_sorts:
         sort_by = "stake"
@@ -297,6 +299,10 @@ document.addEventListener('click', function(e) {
         + sort_th("wtsd", "WTSD")
         + sort_th("wwsf", "W$WSF")
         + sort_th("wsd", "W$SD")
+        + sort_th("jp_fee", "Джекпот $")
+        + sort_th("jp_bb100", "Джекпот bb/100")
+        + sort_th("cd_fee", "Кэш-дроп $")
+        + sort_th("cd_bb100", "Кэш-дроп bb/100")
         + "</tr>"
     )
 
@@ -318,7 +324,8 @@ document.addEventListener('click', function(e) {
         "<tr><th>Позиция</th><th>Раздач</th><th>Профит $</th><th>bb/100</th><th>EV $</th><th>EV bb/100</th>"
         "<th>Рейк $</th><th>Рейк bb/100</th><th>VPIP</th><th>PFR</th><th>3-бет</th><th>Фолд к 3-бету</th>"
         "<th>C-bet флоп IP</th><th>C-bet флоп OOP</th><th>C-bet тёрн IP</th><th>C-bet тёрн OOP</th>"
-        "<th>WTSD</th><th>W$WSF</th><th>W$SD</th></tr>"
+        "<th>WTSD</th><th>W$WSF</th><th>W$SD</th>"
+        "<th>Джекпот $</th><th>Джекпот bb/100</th><th>Кэш-дроп $</th><th>Кэш-дроп bb/100</th></tr>"
     )
     out.append(
         "<details><summary>Статистика по позициям</summary><div class=wrap><table>%s%s</table></div></details>"
