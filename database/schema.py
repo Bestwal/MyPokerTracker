@@ -218,8 +218,6 @@ def _ensure_schema(c):
             "UPDATE hands SET jp_fee=?, cd_fee=? WHERE id=?",
         )
 
-        c.execute("UPDATE hands SET derived_version=? WHERE derived_version < ?", (DERIVED_VERSION, DERIVED_VERSION))
-
         print("[schema] индексы...", flush=True)
         c.execute("CREATE INDEX IF NOT EXISTS idx_hands_ts ON hands(ts)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_hands_profile ON hands(room, hero, ts)")

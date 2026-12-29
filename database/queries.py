@@ -285,15 +285,16 @@ def prev_next_hand_ids(conn, current_id, room="", hero="", period="24h",
     row = conn.execute("SELECT id, ts FROM hands WHERE id=?", (current_id,)).fetchone()
     if not row:
         return None, None
-    cur_ts = row["ts"]
+    cur_ts, cur_id = row["ts"], row["id"]
     where, params = _build_where(room, hero, period, date_from, date_to, ts_from, ts_to)
     base_where = (" AND ".join(where) if where else "1=1")
     if sort_dir == "asc":
-        prev_q = f"SELECT id FROM hands WHERE {base_where} AND ts < ? ORDER BY ts DESC LIMIT 1"
-        next_q = f"SELECT id FROM hands WHERE {base_where} AND ts > ? ORDER BY ts ASC LIMIT 1"
+        prev_q = f"SELECT id FROM hands WHERE {base_where} AND (ts < ? OR (ts = ? AND id < ?)) ORDER BY ts DESC, id DESC LIMIT 1"
+        next_q = f"SELECT id FROM hands WHERE {base_where} AND (ts > ? OR (ts = ? AND id > ?)) ORDER BY ts ASC, id ASC LIMIT 1"
     else:
-        prev_q = f"SELECT id FROM hands WHERE {base_where} AND ts > ? ORDER BY ts ASC LIMIT 1"
-        next_q = f"SELECT id FROM hands WHERE {base_where} AND ts < ? ORDER BY ts DESC LIMIT 1"
-    prev_row = conn.execute(prev_q, params + [cur_ts]).fetchone()
-    next_row = conn.execute(next_q, params + [cur_ts]).fetchone()
+        prev_q = f"SELECT id FROM hands WHERE {base_where} AND (ts > ? OR (ts = ? AND id > ?)) ORDER BY ts ASC, id ASC LIMIT 1"
+        next_q = f"SELECT id FROM hands WHERE {base_where} AND (ts < ? OR (ts = ? AND id < ?)) ORDER BY ts DESC, id DESC LIMIT 1"
+    prev_row = conn.execute(prev_q, params + [cur_ts, cur_ts, cur_id]).fetchone()
+    next_row = conn.execute(next_q, params + [cur_ts, cur_ts, cur_id]).fetchone()
     return (prev_row["id"] if prev_row else None, next_row["id"] if next_row else None)
+

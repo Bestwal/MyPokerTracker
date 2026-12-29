@@ -4,7 +4,7 @@ from core.poker_math import is_rush_hand, money, normalize_combo, positions, sta
 
 H_RE = re.compile(r"Poker(?:Stars)? Hand #(\w+): Hold'em No Limit \(\$([\d.,]+)/\$([\d.,]+)\) - (\S+ \S+)")
 TBL_RE = re.compile(r"Table '([^']+)' \d+-max Seat #(\d+) is the button")
-SEAT_RE = re.compile(r"Seat (\d+): (.+?) \(\$([\d.,]+) in chips\)")
+SEAT_RE = re.compile(r"Seat (\d+): (.+?) \(\$([\d.,]+)(?: in chips)?\)")
 ACT_RE = re.compile(
     r"^([^:\n]+): (posts small blind|posts big blind|posts missed blind|posts straddle|posts ante|folds|checks|calls|bets|raises|shows)"
     r"(?: \$([\d.,]+))?(?: to \$([\d.,]+))?",
