@@ -650,7 +650,7 @@ def import_path(path, progress=None):
         existing_ids = {r[0] for r in c.execute("SELECT id FROM hands").fetchall()}
         seen = new = duplicates = rejected = unreadable = 0
         batch = []
-        cols = HAND_KEYS
+        cols = HAND_KEYS + ["rake_v2", "derived_version"]
         sql = "INSERT OR IGNORE INTO hands (" + ",".join(cols) + ") VALUES (" + ",".join("?" * len(cols)) + ")"
 
         for index, (_, txt) in enumerate(sources, 1):
@@ -676,12 +676,12 @@ def import_path(path, progress=None):
                     rejected += 1
                     continue
                 existing_ids.add(h["id"])
-                batch.append([h.get(k) for k in HAND_KEYS])
+                batch.append([h.get(k) for k in HAND_KEYS] + [1, DERIVED_VERSION])
                 if len(batch) >= 2000:
                     new += c.executemany(sql, batch).rowcount
                     batch.clear()
         if batch:
             new += c.executemany(sql, batch).rowcount
-        c.execute("PRAGMA synchronous=NORMAL")
         c.commit()
+        c.execute("PRAGMA synchronous=NORMAL")
         return len(sources), seen, new, duplicates, rejected, unreadable
