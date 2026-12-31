@@ -236,7 +236,7 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
         hi = lo + nice_step
     span = hi - lo
 
-    left, right, top, bottom = 24, 734, 20, 192
+    left, right, top, bottom = 24, 730, 20, 192
     plot_w, plot_h = right - left, bottom - top
     y = lambda v: bottom - plot_h * (v - lo) / span
     x = lambda i: left + plot_w * i / max(1, n_rows - 1)
@@ -251,6 +251,35 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
         s = ("%+.2f" % val) if abs(val) < 100 else ("%+.0f" % val)
         return (s + " $") if unit == "usd" else s
 
+    badge_specs = []
+    if max_t > 0 and abs(max_t - t) > 1e-6:
+        badge_specs.append((max_t, "#eef6f2", "#0c1015", "#2ec28b"))
+    if min_t < 0 and abs(min_t - t) > 1e-6:
+        badge_specs.append((min_t, "#fff1f1", "#b42324", "#f05a5b"))
+    if t >= 0:
+        badge_specs.append((t, "#d9f7ea", "#083b27", "#2ec28b"))
+    else:
+        badge_specs.append((t, "#fde2e2", "#7a1215", "#f05a5b"))
+    badge_specs.sort(key=lambda item: item[0], reverse=True)
+
+    placed_ys = []
+    badges = []
+    for val, bg_c, fg_c, border_c in badge_specs:
+        by = max(top + 9, min(bottom - 9, y(val)))
+        for py in placed_ys:
+            if abs(by - py) < 19:
+                by = min(bottom - 9, py + 19)
+        placed_ys.append(by)
+        lbl = fmt_badge_val(val)
+        badges.append(
+            "<rect x='%d' y='%.1f' width='64' height='16' rx='8' fill='%s' stroke='%s' stroke-width='1.5'/>"
+            "<text x='%d' y='%.1f' text-anchor='middle' fill='%s' font-size='10' font-weight='700'>%s</text>"
+            % (right + 4, by - 8.0, bg_c, border_c, right + 36, by + 3.5, fg_c, html.escape(lbl))
+        )
+
+    def overlaps_badge(yy):
+        return any(abs(yy - py) < 16 for py in placed_ys)
+
     zero_y = y(0)
     ticks = []
     cur_t = lo
@@ -264,20 +293,23 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
             continue
         yy = y(value)
         grid.append("<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='var(--line-soft)'/>" % (left, right, yy, yy))
-        if abs(yy - zero_y) >= 14:
+        if abs(yy - zero_y) >= 14 and not overlaps_badge(yy):
             grid.append(
                 "<text x='%d' y='%.1f' text-anchor='start' fill='var(--mut)' font-size='10.5'>%s</text>"
                 % (right + 8, yy + 3.5, fmt_axis_val(value))
             )
 
     zero_label = "0 $" if unit == "usd" else "0"
+    zero_text = "" if overlaps_badge(zero_y) else (
+        "<text x='%d' y='%.1f' text-anchor='start' fill='var(--mut)' font-size='10.5'>%s</text>"
+        % (right + 8, zero_y + 3.5, zero_label)
+    )
     zero_line = (
         "<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='var(--mut)' stroke-width='1.1' stroke-dasharray='4 4' opacity='.7'/>"
-        "<text x='%d' y='%.1f' text-anchor='start' fill='var(--mut)' font-size='10.5'>%s</text>"
-        % (left, right, zero_y, zero_y, right + 8, zero_y + 3.5, zero_label)
+        "%s"
+        % (left, right, zero_y, zero_y, zero_text)
     )
 
-    # Градиентная подсветка под главной кривой профита (как на pd stats)
     defs = (
         "<defs>"
         "<linearGradient id='profitAreaGrad' x1='0' y1='0' x2='0' y2='1'>"
@@ -297,29 +329,6 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
         pts = ["%.1f,%.1f" % (x(sample_idx[k]), y(values[k])) for k in range(len(sample_idx))]
         w_str = "2.2" if col == "--felt" else "1.6"
         lines.append("<polyline fill='none' stroke='var(%s)' stroke-width='%s' points='%s'/>" % (col, w_str, " ".join(pts)))
-
-    # Бейджи справа (пик, минимум и текущее значение как на скриншоте)
-    badges = []
-    badge_specs = []
-    if max_t > 0:
-        badge_specs.append((max_t, "#e6edf5", "#0c1015"))
-    if min_t < 0:
-        badge_specs.append((min_t, "#f05a5b", "#ffffff"))
-    badge_specs.append((t, "#2ec28b" if t >= 0 else "#f05a5b", "#081510" if t >= 0 else "#ffffff"))
-
-    placed_ys = []
-    for val, bg_c, fg_c in badge_specs:
-        by = max(top + 8, min(bottom - 8, y(val)))
-        for py in placed_ys:
-            if abs(by - py) < 16:
-                by = min(bottom - 8, py + 16)
-        placed_ys.append(by)
-        lbl = fmt_badge_val(val)
-        badges.append(
-            "<rect x='%d' y='%.1f' width='60' height='15' rx='4' fill='%s'/>"
-            "<text x='%d' y='%.1f' text-anchor='middle' fill='%s' font-size='10' font-weight='700'>%s</text>"
-            % (right + 4, by - 7.5, bg_c, right + 34, by + 3.5, fg_c, html.escape(lbl))
-        )
 
     x_ticks = []
     if n_rows == 1:
