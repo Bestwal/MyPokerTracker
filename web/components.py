@@ -151,6 +151,7 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
     sample_idx = []
     tot_s, sdw_s, nsd_s, ev_s = [], [], [], []
     t = a = b = ev_total = 0.0
+    max_t = min_t = 0.0
     ev_seen = False
     is_tuple = isinstance(rows[0], tuple)
 
@@ -160,6 +161,10 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
             net = r[4] or 0.0
             v = net if unit == "usd" else net / bb
             t += v
+            if t > max_t:
+                max_t = t
+            if t < min_t:
+                min_t = t
             if r[12]:
                 a += v
             else:
@@ -182,6 +187,10 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
             net = r["net"] or 0.0
             v = net if unit == "usd" else net / bb
             t += v
+            if t > max_t:
+                max_t = t
+            if t < min_t:
+                min_t = t
             if r["sd"]:
                 a += v
             else:
@@ -227,7 +236,7 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
         hi = lo + nice_step
     span = hi - lo
 
-    left, right, top, bottom = 58, 742, 18, 188
+    left, right, top, bottom = 24, 734, 20, 192
     plot_w, plot_h = right - left, bottom - top
     y = lambda v: bottom - plot_h * (v - lo) / span
     x = lambda i: left + plot_w * i / max(1, n_rows - 1)
@@ -237,6 +246,10 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
             val = 0.0
         num_str = ("%g" % round(val, 2)) if abs(val) < 10 and val % 1 != 0 else ("%d" % round(val))
         return ("%s $" % num_str) if unit == "usd" else num_str
+
+    def fmt_badge_val(val):
+        s = ("%+.2f" % val) if abs(val) < 100 else ("%+.0f" % val)
+        return (s + " $") if unit == "usd" else s
 
     zero_y = y(0)
     ticks = []
@@ -250,24 +263,63 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
         if abs(value) < 1e-9:
             continue
         yy = y(value)
-        grid.append("<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='var(--line)'/>" % (left, right, yy, yy))
+        grid.append("<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='var(--line-soft)'/>" % (left, right, yy, yy))
         if abs(yy - zero_y) >= 14:
             grid.append(
-                "<text x='%d' y='%.1f' text-anchor='end' fill='var(--mut)' font-size='11'>%s</text>"
-                % (right + 52, yy + 4, fmt_axis_val(value))
+                "<text x='%d' y='%.1f' text-anchor='start' fill='var(--mut)' font-size='10.5'>%s</text>"
+                % (right + 8, yy + 3.5, fmt_axis_val(value))
             )
 
     zero_label = "0 $" if unit == "usd" else "0"
     zero_line = (
-        "<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='var(--mut)' stroke-width='1.2' stroke-dasharray='4 4' opacity='.85'/>"
-        "<text x='%d' y='%.1f' text-anchor='end' fill='var(--mut)' font-size='11'>%s</text>"
-        % (left, right, zero_y, zero_y, right + 52, zero_y + 4, zero_label)
+        "<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='var(--mut)' stroke-width='1.1' stroke-dasharray='4 4' opacity='.7'/>"
+        "<text x='%d' y='%.1f' text-anchor='start' fill='var(--mut)' font-size='10.5'>%s</text>"
+        % (left, right, zero_y, zero_y, right + 8, zero_y + 3.5, zero_label)
     )
+
+    # Градиентная подсветка под главной кривой профита (как на pd stats)
+    defs = (
+        "<defs>"
+        "<linearGradient id='profitAreaGrad' x1='0' y1='0' x2='0' y2='1'>"
+        "<stop offset='0%' stop-color='var(--felt)' stop-opacity='0.26'/>"
+        "<stop offset='100%' stop-color='var(--felt)' stop-opacity='0.0'/>"
+        "</linearGradient>"
+        "</defs>"
+    )
+    tot_pts = ["%.1f,%.1f" % (x(sample_idx[k]), y(tot_s[k])) for k in range(len(sample_idx))]
+    area_poly = ""
+    if tot_pts:
+        area_pts = [f"{left:.1f},{zero_y:.1f}"] + tot_pts + [f"{right:.1f},{zero_y:.1f}"]
+        area_poly = "<polygon fill='url(#profitAreaGrad)' points='%s'/>" % " ".join(area_pts)
 
     lines = []
     for values, col, _ in series:
         pts = ["%.1f,%.1f" % (x(sample_idx[k]), y(values[k])) for k in range(len(sample_idx))]
-        lines.append("<polyline fill='none' stroke='var(%s)' stroke-width='2' points='%s'/>" % (col, " ".join(pts)))
+        w_str = "2.2" if col == "--felt" else "1.6"
+        lines.append("<polyline fill='none' stroke='var(%s)' stroke-width='%s' points='%s'/>" % (col, w_str, " ".join(pts)))
+
+    # Бейджи справа (пик, минимум и текущее значение как на скриншоте)
+    badges = []
+    badge_specs = []
+    if max_t > 0:
+        badge_specs.append((max_t, "#e6edf5", "#0c1015"))
+    if min_t < 0:
+        badge_specs.append((min_t, "#f05a5b", "#ffffff"))
+    badge_specs.append((t, "#2ec28b" if t >= 0 else "#f05a5b", "#081510" if t >= 0 else "#ffffff"))
+
+    placed_ys = []
+    for val, bg_c, fg_c in badge_specs:
+        by = max(top + 8, min(bottom - 8, y(val)))
+        for py in placed_ys:
+            if abs(by - py) < 16:
+                by = min(bottom - 8, py + 16)
+        placed_ys.append(by)
+        lbl = fmt_badge_val(val)
+        badges.append(
+            "<rect x='%d' y='%.1f' width='60' height='15' rx='4' fill='%s'/>"
+            "<text x='%d' y='%.1f' text-anchor='middle' fill='%s' font-size='10' font-weight='700'>%s</text>"
+            % (right + 4, by - 7.5, bg_c, right + 34, by + 3.5, fg_c, html.escape(lbl))
+        )
 
     x_ticks = []
     if n_rows == 1:
@@ -287,7 +339,7 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
         indices.append(n_rows - 1)
 
     for idx in indices:
-        x_ticks.append("<text x='%.1f' y='205' text-anchor='middle' fill='var(--mut)' font-size='10'>%d</text>" % (x(idx), idx + 1))
+        x_ticks.append("<text x='%.1f' y='208' text-anchor='middle' fill='var(--mut)' font-size='10'>%d</text>" % (x(idx), idx + 1))
 
     legend_items = ["<span style='color:var(%s)'>■</span> %s" % (c, name) for _, c, name in series]
     if not ev_seen:
@@ -311,20 +363,20 @@ def graph_html(rows, unit="$", period="24h", room="", hero="", stake="", matrix=
     return (
         "<h2>График выигрыша%s</h2>%s"
         "<p class='mut chart-legend'>%s</p>"
-        "<svg viewBox='0 0 800 222' role='img' aria-label='%s'>"
-        "%s%s%s%s"
-        "<text x='400' y='220' text-anchor='middle' fill='var(--mut)' font-size='11'>Номер раздачи</text>"
-        "<text x='8' y='12' fill='var(--mut)' font-size='11'>%s</text>"
+        "<svg viewBox='0 0 800 226' role='img' aria-label='%s'>"
+        "%s%s%s%s%s%s"
+        "<text x='380' y='222' text-anchor='middle' fill='var(--mut)' font-size='11'>Количество раздач</text>"
         "</svg>"
         % (
             " (" + html.escape(stake) + ")" if stake else "",
             toggle,
             legend,
             ylabel,
+            defs,
             "".join(grid),
             zero_line,
+            area_poly,
             "".join(lines),
-            "".join(x_ticks),
-            ylabel,
+            "".join(badges) + "".join(x_ticks),
         )
     )
